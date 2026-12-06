@@ -1,0 +1,16 @@
+node_modules/
+dist/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+*.local
+coverage/
+.nyc_output/
+*.tsbuildinfo
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

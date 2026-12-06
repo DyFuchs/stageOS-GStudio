@@ -1,0 +1,48 @@
+name: Update releases.json
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published, edited, deleted]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'  # a cada 6h
+
+permissions:
+  contents: write
+
+jobs:
+  update-releases:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Fetch releases via API
+        id: fetch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Usa GITHUB_TOKEN autenticado (rate limit 5000/h)
+          releases=$(gh api repos/${{ github.repository }}/releases --paginate --jq 'map(select(.draft == false and .prerelease == false))')
+          echo "$releases" > docs/releases.json
+          echo "releases_json<<EOF" >> $GITHUB_OUTPUT
+          echo "$releases" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Commit and push if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet docs/releases.json; then
+            git add docs/releases.json
+            git commit -m "chore: update releases.json [skip ci]"
+            git push
+          else
+            echo "No changes"
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

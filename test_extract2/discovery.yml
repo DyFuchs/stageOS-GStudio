@@ -1,0 +1,37 @@
+business_idea: "Agência virtual de prospecção B2B automatizada usando Google Maps + WhatsApp + Notion CRM para captar clínicas, mecânicas e imobiliárias como clientes recorrentes (ticket ≥R$1000/mês), sem APIs pagas."
+target_niche: "clínicas odontológicas, médicas, estéticas; mecânicas automotivas; imobiliárias — Brasil"
+service_offered:
+  - "Extração de leads via Google Maps (Playwright headless)"
+  - "Outreach WhatsApp via wa.me (sem API oficial)"
+  - "CRM Notion + Excel para gestão de pipeline"
+  - "Qualificação e agendamento de reuniões (SDR virtual)"
+  - "Relatórios de prospecção e métricas de conversão"
+revenue_target_monthly: 10000
+team_size_preference: "mínimo (3)"
+human_in_loop_gates:
+  - "estrategia"
+  - "publicar"
+  - "gastar"
+existing_notion_ws: "criar novo"
+budget_tokens_monthly: 0
+priority: "P0"
+funis_distintos:
+  meu_funil_b2b:
+    objetivo: "Captar clínicas/mecânicas/imobiliárias como clientes da agência (ticket ≥R$1000/mês)"
+    publico_alvo: "Donos/gestores de clínicas odontológicas/médicas/estéticas, oficinas mecânicas, imobiliárias no Brasil"
+    metodo: "Prospecção ativa via Google Maps (Playwright) → extração contato → WhatsApp wa.me → qualificação SDR → agendamento reunião → fechamento"
+    compliance: "LGPD Art. 7º/11 (legítimo interesse B2B), sem compra de base, opt-out claro, dados públicos Google Maps"
+    ferramentas: "Playwright (headless), Python/CustomTkinter, WhatsApp wa.me, Notion API, Excel"
+    metricas: "Leads extraídos/dia, taxa resposta WhatsApp, reuniões agendadas, taxa fechamento, CAC, LTV"
+  funil_clientes_b2c:
+    objetivo: "Entregar resultado para o cliente: converter leads em pacientes/agendamentos para a clínica/mecânica/imobiliária"
+    publico_alvo: "Pacientes potenciais da base do cliente (inbound + reativação base própria)"
+    metodo: "APENAS canais legais: inbound (forms/site), reativação base própria do cliente (WhatsApp/email com consentimento), follow-up inteligente. NENHUMA prospecção ativa de pacientes (lista fria, disparo em massa, cold call, compra de base). Ilegal: LGPD Art. 7º/11, CFM 2.336/2023, CFO 271/2025, Meta policies."
+    nao_faz: "NENHUMA prospecção ativa de pacientes (lista fria, disparo em massa, cold call, compra de base). Ilegal: LGPD Art. 7º/11, CFM 2.336/2023, CFO 271/2025, Meta policies."
+    compliance: "LGPD consentimento prévio, CFM/CFO publicidade médica, Meta WhatsApp Business policies"
+    ferramentas: "WhatsApp Business API (cliente), CRM Notion do cliente, automações n8n, templates aprovados Meta"
+    metricas: "Leads qualificados entregues, taxa agendamento, taxa comparecimento, receita gerada pro cliente, ROI"
+mecanico_unico: "Google Maps lead extraction (Playwright headless, zero APIs pagas) + WhatsApp wa.me outreach + Notion CRM integrado + custo marginal ~R$0 → defensável contra iClinic/Doctoralia/SaaS que cobram R$500-2000/mês por CRM + prospecção"
+taxa_implementacao: true
+contrato_minimo_meses: 6
+sdr_cadence: true

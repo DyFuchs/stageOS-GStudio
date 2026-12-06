@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark" data-preset="cyber-mint">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STAGE//OS — Gestão de Eventos</title>
+  <style>
+    /* Critical inline splash styles so there is NEVER a black screen */
+    html, body { margin: 0; padding: 0; background: #08090e; color: #f1f4fa; font-family: system-ui, -apple-system, sans-serif; }
+    #bootSplash {
+      position: fixed; inset: 0; z-index: 9999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: radial-gradient(circle at 25% 25%, rgba(0, 240, 181, 0.14), transparent 55%),
+                  radial-gradient(circle at 75% 75%, rgba(168, 85, 247, 0.16), transparent 55%),
+                  #08090e;
+      transition: opacity 0.4s ease, transform 0.4s ease;
+    }
+    #bootSplash.done { opacity: 0; transform: scale(1.03); pointer-events: none; }
+    .boot-logo {
+      width: 66px; height: 66px; border-radius: 18px;
+      background: linear-gradient(135deg, #00f0b5, #a855f7);
+      color: #05080d; font-weight: 900; font-size: 24px;
+      display: grid; place-items: center;
+      box-shadow: 0 0 38px rgba(0, 240, 181, 0.42);
+      animation: bootPulse 1.4s ease-in-out infinite;
+    }
+    @keyframes bootPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+    .boot-title { margin-top: 16px; font-size: 22px; font-weight: 800; letter-spacing: 2px; }
+    .boot-sub { margin-top: 4px; font-size: 11px; letter-spacing: 1.5px; color: #00f0b5; font-family: monospace; }
+    .boot-bar { width: 240px; height: 5px; border-radius: 999px; background: rgba(255,255,255,0.09); overflow: hidden; margin-top: 18px; }
+    .boot-fill { height: 100%; width: 15%; border-radius: 999px; background: linear-gradient(90deg, #00f0b5, #a855f7, #ff2a85); transition: width 0.25s ease; }
+    .boot-status { margin-top: 10px; font-size: 11.5px; color: #94a0b8; font-family: monospace; }
+  </style>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&family=Space+Grotesk:wght@600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles/theme.css" />
+  <link rel="stylesheet" href="./styles/overview-modular.css" />
+  <link rel="stylesheet" href="./styles/notifications.css" />
+  <link rel="stylesheet" href="./styles/chat-fixes.css" />
+  <!-- Local offline-first DOMPurify and marked -->
+  <script src="./js/utils/dompurify.min.js"></script>
+  <script src="./js/utils/marked.min.js"></script>
+</head>
+<body>
+  <!-- Boot Splash Screen -->
+  <div id="bootSplash">
+    <div class="boot-logo">S//</div>
+    <div class="boot-title">STAGE//OS</div>
+    <div class="boot-sub">EVENT OPS ENGINE</div>
+    <div class="boot-bar"><div class="boot-fill" id="bootFill"></div></div>
+    <div class="boot-status" id="bootStatus">Inicializando módulos...</div>
+  </div>
+
+  <!-- Animated Grainy Neon Background + Abstract Geometry -->
+  <div class="bg-stage" aria-hidden="true">
+    <div class="bg-orb orb-1"></div>
+    <div class="bg-orb orb-2"></div>
+    <div class="bg-orb orb-3"></div>
+    <svg class="bg-geo" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="gNeon1" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="var(--neon-cyan)" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="var(--neon-purple)" stop-opacity="0.06"/>
+        </linearGradient>
+        <linearGradient id="gNeon2" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="var(--neon-blue)" stop-opacity="0.18"/>
+          <stop offset="100%" stop-color="var(--neon-pink)" stop-opacity="0.06"/>
+        </linearGradient>
+      </defs>
+      <polygon class="geo-shape geo-1" points="1180,60 1390,220 1290,460 1040,340" fill="none" stroke="url(#gNeon1)" stroke-width="1.5"/>
+      <circle class="geo-shape geo-2" cx="210" cy="720" r="190" fill="none" stroke="url(#gNeon2)" stroke-width="1.2" stroke-dasharray="8 10"/>
+      <path class="geo-shape geo-3" d="M 60 180 L 240 120 L 310 290 Z" fill="none" stroke="url(#gNeon1)" stroke-width="1.2"/>
+    </svg>
+    <div class="bg-grain"></div>
+  </div>
+
+  <div class="app-shell" id="appShell">
+    <aside class="sidebar glass" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo">S//</div>
+        <div class="brand-text">
+          <div class="brand-title">STAGE//OS</div>
+          <div class="brand-sub">EVENT OPS ENGINE</div>
+        </div>
+        <button class="icon-btn mobile-only" id="btnCloseSidebar" title="Fechar menu" aria-label="Fechar menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="project-box">
+        <div class="section-micro">
+          <span>PROJETO / EVENTO</span>
+          <div style="display:flex;gap:4px;">
+            <button class="micro-btn" id="btnEditProject" title="Editar projeto atual" aria-label="Editar projeto atual">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+            </button>
+            <button class="micro-btn" id="btnNewProject" data-collab-id="btn-new-project" title="Novo Projeto">+ Novo</button>
+          </div>
+        </div>
+        <select id="projectSelect" class="glass-input" data-collab-id="project-select"></select>
+        <div class="project-meta" id="projectMeta"></div>
+      </div>
+
+      <div class="profile-box">
+        <div class="section-micro"><span>PERFIL DE MÓDULOS</span></div>
+        <select id="layoutProfileSelect" class="glass-input" data-collab-id="layout-profile-select"></select>
+      </div>
+
+      <div id="sidebarFavsBox" class="sidebar-favs-box" style="display:none;"></div>
+
+      <nav class="nav-list" id="navList"></nav>
+
+      <div class="sidebar-footer">
+        <button class="user-card" id="btnOpenLogin" data-collab-id="btn-user-profile">
+          <span class="user-avatar" id="userAvatar">P</span>
+          <div class="user-info">
+            <strong id="userName">Produtor</strong>
+            <small id="collabStatusText"><span class="dot"></span> Offline</small>
+          </div>
+        </button>
+      </div>
+    </aside>
+
+    <div class="sidebar-resize-handle" id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="Redimensionar menu lateral" title="Arraste para redimensionar o menu lateral (duplo clique para restaurar)"></div>
+
+    <div class="main-wrap main-area">
+      <header class="topbar glass">
+        <div class="topbar-left">
+          <button class="icon-btn" id="btnToggleSidebar" title="Alternar menu" aria-label="Alternar menu">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
+          <div class="topbar-titles">
+            <h1 class="page-title" id="pageTitle">VISÃO GERAL</h1>
+            <p class="page-subtitle" id="pageSubtitle"></p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <div class="peers-strip" id="peersStrip" title="Colaboradores online"></div>
+          <button class="btn btn-ghost btn-sm" id="btnOpenCmdPalette" title="Busca Global & Comandos (Ctrl+K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span>Buscar</span>
+            <span class="kbd-chip" style="font-size:9.5px;padding:1px 4px;">Ctrl+K</span>
+          </button>
+          <button class="icon-btn" id="btnOpenTrashTop" title="Lixeira (30 dias)" aria-label="Lixeira">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+          </button>
+          <button class="icon-btn" id="btnOpenShortcutsTop" title="Atalhos de Teclado (?)" aria-label="Atalhos de Teclado">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btnTestCollabTop" title="Conectar à sala de um Host">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Entrar em Sala</span>
+          </button>
+          <button class="icon-btn" id="btnZenModeTop" title="Modo Zen / Foco (Alt+Z)" aria-label="Modo Zen">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+          <button class="icon-btn" id="btnQuickTheme" data-collab-id="btn-theme" title="Alternar tema" aria-label="Alternar tema">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btnQuickAddTop" title="Criação Rápida Global (Ctrl+Shift+N)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Rápido</span>
+          </button>
+          <button class="btn btn-neon btn-sm" id="btnTopAction" data-collab-id="btn-top-action">+ Nova Ação</button>
+        </div>
+      </header>
+
+      <main class="content-area module-root" id="moduleRoot"></main>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modalBackdrop">
+    <div class="modal glass-strong" id="modalBox" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 id="modalTitle">Modal</h2>
+        <button class="icon-btn" id="btnCloseModal" aria-label="Fechar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="collabOverlay" aria-hidden="true"></div>
+  <div id="remoteWindowsLayer"></div>
+  <div id="taskDockRoot"></div>
+  <div id="collabHubRoot"></div>
+  <div class="toast glass-strong" id="toast"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

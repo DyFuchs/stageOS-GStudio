@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>stageOS</title>
+  <style>
+    :root {
+      --bg: #0a0a0a;
+      --fg: #f0f0f0;
+      --accent: #00ff41;
+      --accent-dim: #00cc33;
+      --accent-alt: #ff6b00;
+      --accent-alt-dim: #cc5500;
+      --border: #2a2a2a;
+      --card: #111111;
+      --muted: #666666;
+    }
+    
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #fafafa;
+        --fg: #1a1a1a;
+        --accent: #006611;
+        --accent-dim: #005500;
+        --accent-alt: #cc5500;
+        --accent-alt-dim: #aa4400;
+        --border: #dddddd;
+        --card: #ffffff;
+        --muted: #888888;
+      }
+    }
+
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: 'JetBrains Mono', 'Fira Code', 'Monospace', monospace;
+      background: var(--bg);
+      color: var(--fg);
+      min-height: 100vh;
+      padding: 2rem;
+      line-height: 1.6;
+    }
+
+    .container { width: 100%; max-width: 960px; margin: 0 auto; }
+
+    .header { text-align: center; margin-bottom: 2rem; }
+
+    .logo {
+      font-size: clamp(2.5rem, 8vw, 5rem);
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      margin-bottom: 0.5rem;
+      background: linear-gradient(90deg, var(--fg) 0%, var(--accent) 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+
+    .tagline { font-size: clamp(1rem, 2.5vw, 1.25rem); color: var(--muted); font-weight: 400; letter-spacing: 0.02em; }
+
+    /* Hero description */
+    .hero-desc {
+      max-width: 720px;
+      margin: 1.5rem auto 0;
+      font-size: 0.95rem;
+      color: var(--fg);
+      line-height: 1.7;
+      text-align: left;
+    }
+    .hero-desc strong { color: var(--accent); }
+
+    .divider { width: 100%; height: 2px; background: linear-gradient(90deg, transparent, var(--border), transparent); margin: 2rem 0; }
+
+    .downloads-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.5rem; margin-bottom: 3rem; }
+
+    .platform-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 1.5rem;
+      position: relative;
+    }
+    .platform-card::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); }
+    .platform-card.mac::before { background: var(--accent-alt); }
+
+    .platform-header { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; flex-wrap: wrap; }
+    .platform-icon { width: 1.5em; height: 1.5em; stroke: currentColor; fill: none; stroke-width: 2; }
+    .platform-title { font-size: 1.1rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; }
+    .platform-card.mac .platform-title { color: var(--accent-alt); }
+
+    .latest-badge { font-size: 0.65rem; padding: 0.2rem 0.5rem; background: var(--accent); color: var(--bg); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; }
+    .platform-card.mac .latest-badge { background: var(--accent-alt); }
+
+    .version-info { margin-bottom: 1rem; }
+    .version-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.15em; color: var(--muted); margin-bottom: 0.25rem; }
+    .version-value { font-size: 1.5rem; font-weight: 700; color: var(--accent); }
+    .platform-card.mac .version-value { color: var(--accent-alt); }
+    .version-date { font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem; }
+
+    .asset-list { display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem; }
+    .asset-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+      padding: 0.5rem 0.75rem; background: var(--bg); border: 1px solid var(--border);
+      font-size: 0.8rem; transition: border-color 150ms;
+    }
+    .asset-item:hover { border-color: var(--accent); }
+    .platform-card.mac .asset-item:hover { border-color: var(--accent-alt); }
+    .asset-name { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .asset-size { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .asset-download {
+      display: inline-flex; align-items: center; gap: 0.35rem;
+      padding: 0.35rem 0.75rem; font-family: inherit; font-size: 0.7rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.05em; color: var(--bg); background: var(--accent);
+      border: 1px solid var(--accent); cursor: pointer; transition: all 150ms ease; text-decoration: none;
+    }
+    .platform-card.mac .asset-download { background: var(--accent-alt); border-color: var(--accent-alt); color: var(--bg); }
+    .asset-download:hover { opacity: 0.9; transform: translateX(2px); }
+    .asset-download svg { width: 1em; height: 1em; stroke: currentColor; fill: none; stroke-width: 2.5; }
+
+    .status-loading .asset-download { pointer-events: none; opacity: 0.5; }
+
+    .releases-section { margin-top: 3rem; }
+    .section-title { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.2em; color: var(--muted); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem; }
+    .section-title::before, .section-title::after { content: ''; flex: 1; height: 1px; background: var(--border); }
+
+    .releases-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    .releases-table th, .releases-table td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid var(--border); }
+    .releases-table th { color: var(--muted); font-weight: 500; text-transform: uppercase; letter-spacing: 0.1em; font-size: 0.65rem; background: var(--card); }
+    .releases-table tr:hover td { background: var(--card); }
+    .releases-table .version-cell { font-weight: 600; color: var(--accent); white-space: nowrap; }
+    .releases-table .date-cell { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .releases-table .platform-badges { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+    .platform-badge {
+      display: inline-flex; align-items: center; gap: 0.25rem;
+      padding: 0.2rem 0.5rem; font-size: 0.6rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.05em; border-radius: 2px;
+    }
+    .platform-badge.win { background: rgba(0, 255, 65, 0.15); color: var(--accent); border: 1px solid var(--accent); }
+    .platform-badge.mac { background: rgba(255, 107, 0, 0.15); color: var(--accent-alt); border: 1px solid var(--accent-alt); }
+    .platform-badge.dmg { background: rgba(255, 107, 0, 0.1); color: var(--accent-alt); border: 1px solid var(--accent-alt); }
+    .platform-badge.blockmap { background: rgba(128, 128, 128, 0.1); color: var(--muted); border: 1px solid var(--border); }
+    .releases-table .actions-cell { text-align: right; }
+    .release-link { color: var(--accent); text-decoration: none; border-bottom: 1px solid transparent; transition: border-color 150ms; font-size: 0.75rem; }
+    .release-link:hover { border-color: var(--accent); }
+
+    .footer { margin-top: 3rem; text-align: center; font-size: 0.75rem; color: var(--muted); letter-spacing: 0.05em; }
+
+    .corner-marks { position: fixed; inset: 2rem; pointer-events: none; z-index: -1; }
+    .corner-marks::before, .corner-marks::after, .corner-marks span::before, .corner-marks span::after {
+      content: ''; position: absolute; width: 40px; height: 40px; border: 1px solid var(--border);
+    }
+    .corner-marks::before { top: 0; left: 0; border-right: none; border-bottom: none; }
+    .corner-marks::after { top: 0; right: 0; border-left: none; border-bottom: none; }
+    .corner-marks span::before { bottom: 0; left: 0; border-right: none; border-top: none; }
+    .corner-marks span::after { bottom: 0; right: 0; border-left: none; border-top: none; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .loading .asset-download::after { content: ''; width: 1em; height: 1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.8s linear infinite; margin-left: 0.35rem; }
+
+    @media (max-width: 640px) {
+      .hero-desc { font-size: 0.9rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="corner-marks"><span></span></div>
+
+  <div class="container">
+    <header class="header">
+      <h1 class="logo">stageOS</h1>
+      <p class="tagline">Gestão integrada de produções — festivais, turnês, conferências e feiras</p>
+    </header>
+
+    <p class="hero-desc">
+      O <strong>STAGE//OS</strong> é um ambiente desktop multiplataforma (Windows/macOS) para gestão integrada de produções culturais e corporativas — festivais, turnês, conferências e feiras editoriais. Centraliza 11 módulos (<strong>Overview</strong> KPIs, <strong>Tasks</strong> Kanban, <strong>Finance</strong> fluxo de caixa e bilheteria, <strong>CRM</strong> elenco/fornecedores, <strong>Calendar</strong> marcos, <strong>Notes</strong> atas, <strong>Files</strong> riders, <strong>Tags</strong> taxonomia, <strong>Team</strong> chat/mural, <strong>AI-Chat</strong> automação, <strong>Settings</strong>) com colaboração tempo real via WebSocket (co-edição, cursores, presença), arquitetura local-first com sincronização LAN/P2P e runtime agent-ready (API HTTP, CLI, MCP) — do planejamento à execução ao vivo, sem planilhas dispersas.
+    </p>
+
+    <div class="divider"></div>
+
+    <div class="downloads-grid" id="downloadsGrid">
+      <!-- Windows card -->
+      <div class="platform-card win" id="winCard">
+        <div class="platform-header">
+          <svg class="platform-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span class="platform-title">Windows x64</span>
+          <span class="latest-badge" id="winLatestBadge" style="display:none">Latest</span>
+        </div>
+        <div class="version-info">
+          <div class="version-label">Versão</div>
+          <div class="version-value" id="winVersion">—</div>
+          <div class="version-date" id="winDate"></div>
+        </div>
+        <div class="asset-list" id="winAssets"></div>
+        <div id="winStatus" style="font-size:0.8rem;color:var(--muted)"></div>
+      </div>
+
+      <!-- macOS card -->
+      <div class="platform-card mac" id="macCard">
+        <div class="platform-header">
+          <svg class="platform-icon" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+          <span class="platform-title">macOS (Intel + Apple Silicon)</span>
+          <span class="latest-badge" id="macLatestBadge" style="display:none">Latest</span>
+        </div>
+        <div class="version-info">
+          <div class="version-label">Versão</div>
+          <div class="version-value" id="macVersion">—</div>
+          <div class="version-date" id="macDate"></div>
+        </div>
+        <div class="asset-list" id="macAssets"></div>
+        <div id="macStatus" style="font-size:0.8rem;color:var(--muted)"></div>
+      </div>
+    </div>
+
+    <div class="releases-section">
+      <h2 class="section-title">Todos os Releases</h2>
+      <table class="releases-table" id="releasesTable">
+        <thead>
+          <tr>
+            <th style="width:25%">Versão</th>
+            <th style="width:20%">Data</th>
+            <th style="width:40%">Plataformas / Assets</th>
+            <th style="width:15%">Ação</th>
+          </tr>
+        </thead>
+        <tbody id="releasesBody"></tbody>
+      </table>
+    </div>
+
+    <div class="footer">
+      <p>stageOS — Built with Electron + React + TypeScript</p>
+      <p>© 2025 DyFuchs. Open source under MIT License.</p>
+    </div>
+  </div>
+
+  <script>
+    (async function() {
+      const winCard = document.getElementById('winCard');
+      const macCard = document.getElementById('macCard');
+      const winAssets = document.getElementById('winAssets');
+      const macAssets = document.getElementById('macAssets');
+      const winStatus = document.getElementById('winStatus');
+      const macStatus = document.getElementById('macStatus');
+      const winVersion = document.getElementById('winVersion');
+      const macVersion = document.getElementById('macVersion');
+      const winDate = document.getElementById('winDate');
+      const macDate = document.getElementById('macDate');
+      const winLatestBadge = document.getElementById('winLatestBadge');
+      const macLatestBadge = document.getElementById('macLatestBadge');
+      const releasesBody = document.getElementById('releasesBody');
+
+      function formatSize(bytes) {
+        if (!bytes) return '—';
+        const units = ['B', 'KB', 'MB', 'GB'];
+        let i = 0; let size = bytes;
+        while (size >= 1024 && i < units.length - 1) { size /= 1024; i++; }
+        return `${size.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+      }
+
+      function getAssetType(name) {
+        if (name.endsWith('.blockmap')) return 'blockmap';
+        if (name.endsWith('.exe') || name.endsWith('.msi')) return 'win';
+        if (name.endsWith('.dmg')) return 'dmg';
+        if (name.endsWith('.zip')) return 'mac';
+        return 'other';
+      }
+
+      function createAssetElement(asset) {
+        const type = getAssetType(asset.name);
+        const isWin = type === 'win';
+        const isMac = type === 'mac' || type === 'dmg';
+        const isBlockmap = type === 'blockmap';
+        
+        const div = document.createElement('div');
+        div.className = 'asset-item';
+        div.innerHTML = `
+          <span class="asset-name" title="${asset.name}">${asset.name}</span>
+          <span class="asset-size">${formatSize(asset.size)}</span>
+          ${(isWin || isMac) && !isBlockmap ? `
+            <a class="asset-download" href="${asset.browser_download_url}" download>
+              <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"></path></svg>
+              Baixar
+            </a>
+          ` : ''}
+        `;
+        return div;
+      }
+
+      function createReleaseRow(release) {
+        const tr = document.createElement('tr');
+        
+        const badges = [];
+        const seenTypes = new Set();
+        for (const asset of release.assets) {
+          const type = getAssetType(asset.name);
+          if (seenTypes.has(type)) continue;
+          seenTypes.add(type);
+          
+          const badge = document.createElement('span');
+          badge.className = `platform-badge ${type}`;
+          const labels = { win: 'Windows', mac: 'macOS ZIP', dmg: 'macOS DMG', blockmap: 'Blockmap', other: 'Outro' };
+          badge.textContent = labels[type] || type;
+          badges.push(badge);
+        }
+
+        const published = release.published_at ? new Date(release.published_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+        
+        tr.innerHTML = `
+          <td class="version-cell">${release.tag_name.replace(/^v/, '')}${release.name ? ` <span style="color:var(--muted);font-weight:400;font-size:0.8em">(${release.name})</span>` : ''}</td>
+          <td class="date-cell">${published}</td>
+          <td class="platform-badges"></td>
+          <td class="actions-cell"><a class="release-link" href="${release.html_url}" target="_blank" rel="noopener">Ver no GitHub →</a></td>
+        `;
+        
+        const badgesCell = tr.querySelector('.platform-badges');
+        badges.forEach(b => badgesCell.appendChild(b));
+        
+        return tr;
+      }
+
+      try {
+        const res = await fetch('https://dyfuchs.github.io/stageOS/releases.json', { cache: 'no-cache' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const releases = await res.json();
+
+        const publishedReleases = releases.filter(r => !r.draft && !r.prerelease);
+
+        let latestWin = null, latestWinAsset = null;
+        let latestMac = null, latestMacAsset = null;
+
+        for (const r of publishedReleases) {
+          if (!latestWin) {
+            const winAsset = r.assets.find(a => 
+              (a.name.endsWith('.exe') || a.name.endsWith('.msi')) && !a.name.endsWith('.blockmap')
+            );
+            if (winAsset) { latestWin = r; latestWinAsset = winAsset; }
+          }
+          if (!latestMac) {
+            const macAsset = r.assets.find(a => 
+              (a.name.endsWith('.dmg') || a.name.endsWith('.zip')) && !a.name.endsWith('.blockmap')
+            );
+            if (macAsset) { latestMac = r; latestMacAsset = macAsset; }
+          }
+          if (latestWin && latestMac) break;
+        }
+
+        if (latestWin && latestWinAsset) {
+          winVersion.textContent = latestWin.tag_name.replace(/^v/, '');
+          winDate.textContent = `Publicado em ${new Date(latestWin.published_at).toLocaleDateString('pt-BR')}`;
+          winLatestBadge.style.display = 'inline-block';
+          
+          const winAssetsFiltered = latestWin.assets.filter(a => 
+            (a.name.endsWith('.exe') || a.name.endsWith('.msi')) && !a.name.endsWith('.blockmap')
+          );
+          winAssetsFiltered.forEach(a => winAssets.appendChild(createAssetElement(a)));
+          winStatus.textContent = `${winAssetsFiltered.length} instalador(es) Windows disponível(is)`;
+        } else {
+          winStatus.textContent = 'Nenhum instalador Windows encontrado';
+          winStatus.style.color = '#ff6b6b';
+        }
+
+        if (latestMac && latestMacAsset) {
+          macVersion.textContent = latestMac.tag_name.replace(/^v/, '');
+          macDate.textContent = `Publicado em ${new Date(latestMac.published_at).toLocaleDateString('pt-BR')}`;
+          macLatestBadge.style.display = 'inline-block';
+          
+          const macAssetsFiltered = latestMac.assets.filter(a => 
+            (a.name.endsWith('.dmg') || a.name.endsWith('.zip')) && !a.name.endsWith('.blockmap')
+          );
+          macAssetsFiltered.forEach(a => macAssets.appendChild(createAssetElement(a)));
+          macStatus.textContent = `${macAssetsFiltered.length} instalador(es) macOS disponível(is)`;
+        } else {
+          macStatus.textContent = 'Nenhum instalador macOS encontrado';
+          macStatus.style.color = '#ff6b6b';
+        }
+
+        publishedReleases.forEach(r => {
+          releasesBody.appendChild(createReleaseRow(r));
+        });
+
+      } catch (err) {
+        console.error(err);
+        winStatus.textContent = macStatus.textContent = 'Erro ao carregar releases.json';
+        winStatus.style.color = macStatus.style.color = '#ff6b6b';
+        releasesBody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:2rem">Erro ao carregar. <a href="https://github.com/DyFuchs/stageOS/releases" target="_blank" rel="noopener" style="color:var(--accent)">Ver no GitHub</a></td></tr>`;
+      }
+    })();
+  </script>
+</body>
+</html>

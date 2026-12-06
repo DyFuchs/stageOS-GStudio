@@ -1,0 +1,1831 @@
+/**
+ * Settings & Profile Module
+ * 4 clean balanced tabs:
+ *  - Perfil & Geral: Extended User Profile (Bio, Avatar, Socials, Contacts, PIX, GitHub),
+ *    Host & Collab Rooms, Appearance/Presets/Zoom, Floating Orb toggle, Module Profiles
+ *  - Agentes de IA: Multi-profile AI Agent Manager (Create, Duplicate, Select Active, Delete,
+ *    @mention Name, Model, Respond Mode, System Prompt, Group Participation & Per-Group Behavior)
+ *  - Atualizações: GitHub owner/repo (DyFuchs/stageOS), manual Check/Download/Install flow, DB Backup/Restore
+ *  - Versões: On-demand GitHub Releases viewer with sanitized Markdown & cancellable asset downloads
+ */
+import { store, DEFAULT_STAGEOS_AGENT_PROFILE } from "../store.js";
+import { esc, renderSafeMarkdown } from "../utils/helpers.js";
+import { svgIcon, hasIcon } from "../utils/icons.js";
+import { fetchShotgunEvents, syncShotgunToProject } from "../utils/shotgun.js";
+import { MODULE_CATALOG, COLOR_PRESETS } from "../templates.js";
+import { collab } from "../collab.js";
+
+let activeSettingsTab = "geral";
+let selectedAgentProfileId = null;
+
+const SOCIAL_TYPES = [
+  { id: "instagram", label: "Instagram", placeholder: "https://instagram.com/seuperfil" },
+  { id: "linkedin",  label: "LinkedIn",  placeholder: "https://linkedin.com/in/seuperfil" },
+  { id: "x",         label: "X (Twitter)", placeholder: "https://x.com/seuperfil" },
+  { id: "youtube",   label: "YouTube",   placeholder: "https://youtube.com/@seucanal" },
+  { id: "site",      label: "Site",      placeholder: "https://seusite.com.br" },
+  { id: "custom",    label: "Personalizado", placeholder: "https://..." }
+];
+
+const FALLBACK_DEFAULT_AGENT = {
+  id: "agent-stageos",
+  name: "StageBot",
+  model: "combo1",
+  respondMode: "mention",
+  instructions: `Você é o StageBot, agente especialista oficial do STAGE//OS.
+Você tem acesso de leitura e escrita a todas as abas do aplicativo (Visão Geral, Tarefas/Kanban, Financeiro, CRM, Calendário, Notas, Arquivos, Tags, Equipe e Mensagens).
+Suas responsabilidades:
+- Consultar dados reais do projeto ativo para responder perguntas e gerar análises precisas.
+- Criar e atualizar tarefas, eventos no calendário, contatos no CRM, lançamentos financeiros, notas e até novos projetos completos quando solicitado.
+- Manter sua persona consistente, objetiva e proativa.
+- Responder sempre no mesmo idioma utilizado pelo usuário.`,
+  groups: {}
+};
+
+const versionsState = {
+  owner: "",
+  repo: "",
+  releases: [],
+  loading: false,
+  error: null,
+  selectedVersion: null,
+  fetchedOnce: false
+};
+
+export function setSettingsActiveTab(tab) {
+  const valid = ["geral", "agentes", "atualizacoes", "versoes"];
+  activeSettingsTab = valid.includes(tab) ? tab : "geral";
+}
+
+function getDefaultAgentTemplate() {
+  const base = DEFAULT_STAGEOS_AGENT_PROFILE || FALLBACK_DEFAULT_AGENT;
+  return {
+    id: base.id || "agent-stageos",
+    name: base.name || "StageBot",
+    model: base.model || store.state.settings?.aiModel || "combo1",
+    respondMode: base.respondMode || "mention",
+    instructions: base.instructions || FALLBACK_DEFAULT_AGENT.instructions,
+    groups: structuredClone(base.groups || {})
+  };
+}
+
+function ensureUserProfile() {
+  const u = store.state.user || (store.state.user = { name: store.session.name || "Produtor(a)", email: "", color: store.session.color || "#00f0b5", loggedIn: false });
+  if (typeof u.bio !== "string") u.bio = "";
+  if (typeof u.avatar !== "string") u.avatar = "";
+  if (!Array.isArray(u.socials)) u.socials = [];
+  if (!u.contacts || typeof u.contacts !== "object") u.contacts = { phone: "", whatsapp: "", website: "" };
+  if (typeof u.contacts.phone !== "string") u.contacts.phone = "";
+  if (typeof u.contacts.whatsapp !== "string") u.contacts.whatsapp = "";
+  if (typeof u.contacts.website !== "string") u.contacts.website = "";
+  if (typeof u.pixKey !== "string") u.pixKey = "";
+  if (typeof u.github !== "string") u.github = "";
+  return u;
+}
+
+function syncUserProfileToTeam(prevName = null) {
+  const u = ensureUserProfile();
+  if (!store.session.isTestPeer) {
+    store.session.name = u.name || store.session.name || "Produtor(a)";
+    store.session.color = u.color || store.session.color || "#00f0b5";
+    store.session.email = u.email || "";
+    store.session.avatar = u.avatar || "";
+  }
+
+  const proj = store.getActiveProject();
+  if (!proj) return;
+  if (!proj.team) proj.team = { activities: [], board: { nodes: [], edges: [] }, roles: {}, members: [] };
+  if (!Array.isArray(proj.team.members)) proj.team.members = [];
+
+  const lookupNames = [prevName, store.session.name, u.name].filter(Boolean);
+  let member = proj.team.members.find(m =>
+    m.isLocalOwner ||
+    lookupNames.includes(m.name) ||
+    lookupNames.includes(m.id)
+  );
+
+  const profilePayload = {
+    name: store.session.name,
+    color: store.session.color,
+    email: u.email || "",
+    bio: u.bio || "",
+    avatar: u.avatar || "",
+    socials: structuredClone(u.socials || []),
+    contacts: structuredClone(u.contacts || { phone: "", whatsapp: "", website: "" }),
+    pixKey: u.pixKey || "",
+    github: u.github || ""
+  };
+
+  if (member) {
+    Object.assign(member, profilePayload);
+    if (!member.id) member.id = store.session.name;
+  } else {
+    proj.team.members.unshift({
+      id: store.session.name,
+      role: proj.team.members.length === 0 ? "admin" : "member",
+      isLocalOwner: !store.session.isTestPeer,
+      ...profilePayload
+    });
+  }
+}
+
+function ensureAiProfiles(settings) {
+  if (!Array.isArray(settings.aiProfiles) || !settings.aiProfiles.length) {
+    settings.aiProfiles = [getDefaultAgentTemplate()];
+  }
+  settings.aiProfiles.forEach((p, idx) => {
+    if (!p.id) p.id = `agent-${Date.now().toString(36)}-${idx}`;
+    if (!p.name) p.name = idx === 0 ? "StageBot" : `Agente ${idx + 1}`;
+    if (!p.model) p.model = settings.aiModel || "combo1";
+    if (!p.respondMode) p.respondMode = "mention";
+    if (typeof p.instructions !== "string") p.instructions = getDefaultAgentTemplate().instructions;
+    if (!p.groups || typeof p.groups !== "object") p.groups = {};
+  });
+  if (!settings.activeAiProfileId || !settings.aiProfiles.some(p => p.id === settings.activeAiProfileId)) {
+    settings.activeAiProfileId = settings.aiProfiles[0].id;
+  }
+  if (!selectedAgentProfileId || !settings.aiProfiles.some(p => p.id === selectedAgentProfileId)) {
+    selectedAgentProfileId = settings.activeAiProfileId;
+  }
+  return settings.aiProfiles;
+}
+
+function syncActiveProfileToBotPolicy(settings) {
+  const active = (settings.aiProfiles || []).find(p => p.id === settings.activeAiProfileId) || settings.aiProfiles?.[0];
+  if (!active) return;
+  settings.aiModel = active.model || settings.aiModel || "combo1";
+  settings.botPolicy = settings.botPolicy || {};
+  settings.botPolicy.botName = active.name || "StageBot";
+  settings.botPolicy.autoRespondGeneral = active.respondMode === "always";
+  collab.broadcastBotInfo?.();
+}
+
+function getAvailableGroupsForAgent() {
+  const proj = store.getActiveProject();
+  const list = [{ id: "general", name: "Geral da Produção", isGeneral: true }];
+  const seen = new Set(["general"]);
+
+  const aiGroups = proj?.aiChat?.groups || [];
+  aiGroups.forEach(g => {
+    if (g?.id && !seen.has(g.id)) {
+      seen.add(g.id);
+      list.push({ id: g.id, name: g.name || g.id, isGeneral: false });
+    }
+  });
+
+  const legacyChats = (proj?.team?.chats || []).filter(c => c.type === "group");
+  legacyChats.forEach(c => {
+    if (c?.id && !seen.has(c.id)) {
+      seen.add(c.id);
+      list.push({ id: c.id, name: c.name || c.id, isGeneral: false });
+    }
+  });
+
+  return list;
+}
+
+function renderAvatarPreviewHtml(name, color, avatarUrl, size = 56) {
+  const initial = esc((name || "P").trim().slice(0, 2).toUpperCase());
+  const bg = esc(color || "#00f0b5");
+  if (avatarUrl && /^(https?:\/\/|data:image\/)/i.test(avatarUrl.trim())) {
+    return `<img src="${esc(avatarUrl.trim())}" alt="${esc(name || "Avatar")}" style="width:${size}px;height:${size}px;border-radius:50%;object-fit:cover;border:2px solid ${bg};flex-shrink:0;">`;
+  }
+  return `<span class="user-avatar" style="width:${size}px;height:${size}px;background:${bg};font-size:${Math.round(size * 0.38)}px;flex-shrink:0;">${initial}</span>`;
+}
+
+export function renderSettings(root, ui, appInfo, updaterState = {}) {
+  const { settings, layoutProfiles } = store.state;
+  const sess = store.session;
+  const user = ensureUserProfile();
+  const activeProf = store.getActiveProfile();
+  const lanHint = appInfo.localIPs?.length
+    ? `ws://${appInfo.localIPs[0]}:${appInfo.serverPort || 8787}`
+    : `ws://localhost:${appInfo.serverPort || 8787}`;
+
+  if (!settings.floatingOrbs) settings.floatingOrbs = { taskDock: true, collabHub: true };
+  if (!settings.githubOwner) settings.githubOwner = "DyFuchs";
+  if (!settings.githubRepo) settings.githubRepo = "stageOS";
+  if (!settings.autoBackup || typeof settings.autoBackup !== "object") {
+    settings.autoBackup = { enabled: true, intervalMinutes: 30, maxBackups: 10, lastBackupAt: null };
+  }
+  if (!settings.reminders || typeof settings.reminders !== "object") {
+    settings.reminders = { enabled: true, leadMinutes: 30, firedIds: [] };
+  }
+
+  const aiProfiles = ensureAiProfiles(settings);
+  const activeProjTrashCount = (store.getActiveProject()?.trash || []).length;
+  const isTab = (t) => activeSettingsTab === t;
+
+  root.innerHTML = `
+    <div class="settings-tabs">
+      <nav class="settings-tab-bar" role="tablist">
+        <button type="button" class="settings-tab-btn ${isTab("geral") ? "active" : ""}" role="tab" data-tab="geral" aria-selected="${isTab("geral")}">${svgIcon("user", 15)} Perfil &amp; Geral</button>
+        <button type="button" class="settings-tab-btn ${isTab("agentes") ? "active" : ""}" role="tab" data-tab="agentes" aria-selected="${isTab("agentes")}">${svgIcon("bot", 15)} Agentes de IA</button>
+        <button type="button" class="settings-tab-btn ${isTab("atualizacoes") ? "active" : ""}" role="tab" data-tab="atualizacoes" aria-selected="${isTab("atualizacoes")}">${svgIcon("refresh", 15)} Atualizações &amp; Backups</button>
+        <button type="button" class="settings-tab-btn ${isTab("versoes") ? "active" : ""}" role="tab" data-tab="versoes" aria-selected="${isTab("versoes")}">${svgIcon("package", 15)} Versões</button>
+      </nav>
+
+      <div class="settings-tab-panels">
+        <!-- ==================== PERFIL & GERAL TAB ==================== -->
+        <div class="settings-tab-panel ${isTab("geral") ? "active" : ""}" role="tabpanel" data-tab-panel="geral" ${isTab("geral") ? "" : "hidden"}>
+          <div class="grid-2">
+            <!-- Meu Perfil Completo -->
+            <div class="card" style="grid-column:1 / -1;">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("user", 16)} Meu Perfil na Equipe</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-neon" id="btnManagePhases">${svgIcon("tags", 13)} Gerenciar Fases do Projeto</button>
+                  <button type="button" class="btn btn-sm" id="btnOpenShortcutsFromSettings">${svgIcon("keyboard", 13)} Atalhos (?)</button>
+                  <button type="button" class="btn btn-sm" id="btnOpenTrashFromSettings">${svgIcon("archive", 13)} Lixeira 30d (${activeProjTrashCount})</button>
+                </div>
+              </h3>
+              <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,0.02);">
+                <div id="setAvatarPreview">${renderAvatarPreviewHtml(sess.name, sess.color, user.avatar, 60)}</div>
+                <div style="flex:1;min-width:220px;">
+                  <div class="grid-2" style="gap:10px;">
+                    <div class="field"><label>Seu Nome</label><input type="text" id="setUserName" value="${esc(sess.name)}" data-collab-id="set-user-name" placeholder="Seu nome completo ou apelido"></div>
+                    <div class="field"><label>Cor do Highlight</label><input type="color" id="setUserColor" value="${esc(sess.color)}" style="height:36px;padding:2px;"></div>
+                  </div>
+                </div>
+                <div style="flex:1;min-width:240px;">
+                  <div class="field">
+                    <label>Foto / Avatar (URL ou imagem local)</label>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <input type="text" id="setUserAvatar" value="${esc(user.avatar)}" placeholder="https://... ou vazio para iniciais">
+                      <label class="btn btn-sm" style="cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;" title="Carregar imagem local (até 250KB)">
+                        ${svgIcon("upload", 13)} Foto
+                        <input type="file" id="setUserAvatarFile" accept="image/*" style="display:none;">
+                      </label>
+                      ${user.avatar ? `<button type="button" class="btn btn-sm btn-ghost" id="btnClearAvatar" title="Remover foto">${svgIcon("close", 13)}</button>` : ""}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field" style="margin-bottom:12px;">
+                <label>Bio / Sobre Você</label>
+                <textarea id="setUserBio" rows="3" placeholder="Conte sua função na produção, especialidades, horários ou notas rápidas para a equipe...">${esc(user.bio)}</textarea>
+              </div>
+
+              <div class="section-micro"><span>CONTATOS, PIX &amp; GITHUB</span></div>
+              <div class="grid-3" style="margin-bottom:12px;">
+                <div class="field"><label>E-mail</label><input type="email" id="setUserEmail" value="${esc(user.email || "")}" placeholder="voce@producao.com"></div>
+                <div class="field"><label>Telefone</label><input type="text" id="setUserPhone" value="${esc(user.contacts.phone)}" placeholder="(11) 99999-9999"></div>
+                <div class="field"><label>WhatsApp</label><input type="text" id="setUserWhatsapp" value="${esc(user.contacts.whatsapp)}" placeholder="5511999999999"></div>
+                <div class="field"><label>Site / Portfólio</label><input type="text" id="setUserWebsite" value="${esc(user.contacts.website)}" placeholder="https://seusite.com"></div>
+                <div class="field"><label>Chave PIX</label><input type="text" id="setUserPix" value="${esc(user.pixKey)}" placeholder="CPF, e-mail, telefone ou chave aleatória"></div>
+                <div class="field"><label>GitHub</label><input type="text" id="setUserGithub" value="${esc(user.github)}" placeholder="@usuario ou https://github.com/usuario"></div>
+              </div>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+                <div class="section-micro" style="margin:0;"><span>REDES SOCIAIS &amp; LINKS (${user.socials.length})</span></div>
+                <button type="button" class="btn btn-sm btn-neon" id="btnAddSocialLink">+ Adicionar Rede/Link</button>
+              </div>
+              <div id="setSocialsList" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+
+            <!-- Host & Salas Colaborativas -->
+            <div class="card">
+              <h3 style="justify-content:flex-start;">${svgIcon("radio", 15)} Host &amp; Salas Colaborativas</h3>
+              <div class="info-banner" style="margin-bottom:12px;">
+                ${appInfo.serverRunning
+                  ? `<strong>Host Ativo!</strong> Passe para sua equipe:<br>
+                     Endereço: <span class="mono">${esc(lanHint)}</span> (ou <span class="mono">ws://localhost:${appInfo.serverPort}</span> neste PC)<br>
+                     Sala: <strong class="mono">${esc(appInfo.hostRoom)}</strong><br>
+                     <strong>Token Participante:</strong> <span class="mono" id="lblPartToken">${esc(appInfo.participantToken || "")}</span>
+                     <button type="button" class="btn btn-sm btn-ghost" id="btnCopyPartToken" style="padding:2px 6px;margin-left:4px;">${svgIcon("copy", 12)} Copiar</button><br>
+                     <strong>Token Host:</strong> <span class="mono">${esc(appInfo.hostToken || "")}</span>`
+                  : `<strong>Testar no mesmo PC:</strong> 1) Crie um projeto e clique em <em>Hospedar Sala</em>. 2) Clique em <em>Janela 2 (Zerada)</em>. 3) Na Janela 2, clique em <em>Entrar em Sala</em> e cole o Token Participante.`}
+              </div>
+              <div class="grid-2" style="margin-bottom:12px;">
+                <div class="field"><label>Nome da Sala</label><input type="text" id="setRoom" value="${esc(settings.collabRoom)}" placeholder="sala-producao"></div>
+                <div class="field"><label>Senha da Sala</label><input type="text" id="setPass" value="${esc(settings.collabPassword || "")}" placeholder="Opcional"></div>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-neon btn-sm" id="btnToggleHost">${appInfo.serverRunning ? `${svgIcon("stop", 13)} Parar Host` : `${svgIcon("play", 13)} Hospedar Sala (Este PC)`}</button>
+                <button type="button" class="btn btn-sm" id="btnOpenJoinModal">${svgIcon("zap", 13)} Entrar em Outra Sala</button>
+                <button type="button" class="btn btn-sm" id="btnOpenSecondWin">${svgIcon("windows", 13)} Janela 2 (Zerada)</button>
+              </div>
+              <p style="font-size:11.5px;color:var(--muted);margin:10px 0 0;">
+                Dica: o tempo de expiração do Highlight fica no menu flutuante <strong>Acesso Rápido</strong>.
+              </p>
+            </div>
+
+            <!-- Aparência, Presets de Cores, Zoom, Tela & Lembretes -->
+            <div class="card">
+              <h3 style="justify-content:flex-start;">${svgIcon("palette", 15)} Aparência, Cores, Fonte &amp; Lembretes</h3>
+              <div class="grid-3" style="margin-bottom:10px;">
+                <div class="field"><label>Modo</label>
+                  <select id="setTheme">
+                    <option value="dark" ${settings.theme === "dark" ? "selected" : ""}>Dark Minimalista Neon</option>
+                    <option value="light" ${settings.theme === "light" ? "selected" : ""}>Light Claro</option>
+                  </select>
+                </div>
+                <div class="field"><label>Modo de Tela</label>
+                  <select id="setScreenMode">
+                    <option value="windowed" ${settings.screenMode === "windowed" ? "selected" : ""}>Janela Padrão (1380×880)</option>
+                    <option value="fullscreen" ${settings.screenMode === "fullscreen" ? "selected" : ""}>Tela Cheia (Fullscreen)</option>
+                    <option value="compact" ${settings.screenMode === "compact" ? "selected" : ""}>Compacto (960×680)</option>
+                  </select>
+                </div>
+                <div class="field"><label>Densidade da Interface</label>
+                  <select id="setDensity">
+                    <option value="compact" ${settings.density === "compact" ? "selected" : ""}>Compacta</option>
+                    <option value="default" ${(!settings.density || settings.density === "default") ? "selected" : ""}>Padrão</option>
+                    <option value="comfortable" ${settings.density === "comfortable" ? "selected" : ""}>Confortável</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field" style="margin-bottom:12px;">
+                <label>Preset de Cores do Tema</label>
+                <div class="preset-swatch-grid">
+                  ${COLOR_PRESETS.map(pr => `
+                    <button type="button" class="preset-pill ${(settings.colorPreset || "cyber-mint") === pr.id ? "active" : ""}" data-preset-pick="${pr.id}">
+                      <span class="preset-dot" style="background:linear-gradient(135deg,${pr.c1},${pr.c2});"></span>
+                      ${esc(pr.name)}
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+              <div class="grid-2" style="margin-bottom:12px;">
+                <div class="field">
+                  <label>Fonte: <strong class="mono" id="lblFontVal">${settings.fontSize}px</strong></label>
+                  <input type="range" id="setFontSize" min="12" max="18" step="1" value="${settings.fontSize}">
+                </div>
+                <div class="field">
+                  <label>Zoom: <strong class="mono" id="lblZoomVal">${Math.round(settings.zoom * 100)}%</strong></label>
+                  <input type="range" id="setZoom" min="0.8" max="1.4" step="0.05" value="${settings.zoom}">
+                </div>
+              </div>
+
+              <div class="section-micro"><span>ACESSO RÁPIDO &amp; LEMBRETES NATIVOS</span></div>
+              <div style="display:flex;flex-direction:column;gap:6px;">
+                <label style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+                  <span style="display:inline-flex;align-items:center;gap:6px;">${svgIcon("zap", 13)} Bolinha Flutuante (Acesso Rápido &amp; Hub)</span>
+                  <input type="checkbox" id="setOrbCollabHub" ${settings.floatingOrbs.collabHub !== false ? "checked" : ""}>
+                </label>
+                <label style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+                  <span style="display:inline-flex;align-items:center;gap:6px;">${svgIcon("bell", 13)} Lembretes &amp; Notificações Nativas do SO</span>
+                  <input type="checkbox" id="setRemindersEnabled" ${settings.reminders.enabled !== false ? "checked" : ""}>
+                </label>
+                <label style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+                  <span style="display:inline-flex;align-items:center;gap:6px;">${svgIcon("volume", 13)} Som sutil de notificações/mensagens</span>
+                  <input type="checkbox" id="setSoundEnabled" ${settings.soundEnabled !== false ? "checked" : ""}>
+                </label>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;">
+                  <span style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:5px;">${svgIcon("clock", 13)} Antecedência padrão</span>
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <select id="setReminderLead" style="width:130px;font-size:12px;padding:4px 26px 4px 8px;">
+                      ${[5, 15, 30, 60, 120].map(m => `<option value="${m}" ${Number(settings.reminders.leadMinutes || 30) === m ? "selected" : ""}>${m} min antes</option>`).join("")}
+                    </select>
+                    <button type="button" class="btn btn-sm btn-ghost" id="btnTestReminder" title="Testar notificação nativa">${svgIcon("bell", 12)} Testar</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Integração Shotgun Smartboard API -->
+            <div class="card" style="grid-column:1 / -1;">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("ticket", 15)} Integração Shotgun (Smartboard API)</span>
+                <span class="chip chip-cyan">Bilheteria • Lotes • CRM</span>
+              </h3>
+              <p style="font-size:12px;color:var(--muted);margin:0 0 12px;">
+                Configure sua chave da API Smartboard da Shotgun e o Organizer ID para puxar eventos, lotes, vendas e compradores diretamente para o Financeiro e CRM.
+              </p>
+              <div class="grid-2" style="margin-bottom:10px;">
+                <div class="field">
+                  <label>Shotgun API Key</label>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <input type="password" id="setShotgunKey" value="${esc(settings.shotgunApiKey || "")}" placeholder="Cole sua API Key da Shotgun...">
+                    <button type="button" class="btn btn-sm btn-ghost" id="btnToggleShotgunKey" title="Mostrar/ocultar chave">${svgIcon("eye", 14)}</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Shotgun Organizer ID</label>
+                  <input type="text" id="setShotgunOrg" value="${esc(settings.shotgunOrganizerId || "262145")}" placeholder="Ex: 262145">
+                </div>
+              </div>
+              <div class="toolbar-group">
+                <button type="button" class="btn btn-sm btn-neon" id="btnTestSyncShotgun">${svgIcon("refresh", 13)} Testar &amp; Sincronizar Eventos Shotgun</button>
+                <span id="shotgunStatusMsg" style="font-size:12px;color:var(--muted);"></span>
+              </div>
+              <div id="shotgunEventsList" style="display:flex;flex-direction:column;gap:6px;margin-top:10px;"></div>
+            </div>
+
+            <!-- Perfis de Organização de Módulos -->
+            <div class="card" style="grid-column:1 / -1;">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("puzzle", 15)} Perfis de Organização de Módulos</span>
+                <button type="button" class="btn btn-sm" id="btnNewProfile">${svgIcon("plus", 13)} Novo Perfil</button>
+              </h3>
+              <div class="field" style="margin-bottom:10px;max-width:340px;">
+                <label>Perfil Ativo</label>
+                <select id="setProfSelect">
+                  ${layoutProfiles.map(p => `<option value="${esc(p.id)}" ${p.id === activeProf.id ? "selected" : ""}>${esc(p.name)}</option>`).join("")}
+                </select>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;">
+                ${MODULE_CATALOG.map(m => {
+                  const enabled = activeProf.modules.includes(m.id);
+                  const isSettings = m.id === "settings";
+                  const modIconHtml = hasIcon(m.icon) ? svgIcon(m.icon, 14) : esc(m.icon || "");
+                  return `
+                    <label style="display:flex;justify-content:space-between;align-items:center;padding:7px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;">
+                      <span style="display:inline-flex;align-items:center;gap:7px;">${modIconHtml} ${esc(m.label)}</span>
+                      <input type="checkbox" data-pmod="${m.id}" ${enabled ? "checked" : ""} ${isSettings ? "disabled" : ""}>
+                    </label>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== AGENTES DE IA TAB ==================== -->
+        <div class="settings-tab-panel ${isTab("agentes") ? "active" : ""}" role="tabpanel" data-tab-panel="agentes" ${isTab("agentes") ? "" : "hidden"}>
+          <div class="card" style="margin-bottom:14px;">
+            <h3 style="justify-content:flex-start;">${svgIcon("link", 15)} Conexão do Provedor de IA</h3>
+            <div class="grid-3" style="align-items:end;">
+              <div class="field"><label>Endpoint OpenAI-Compatible</label><input type="text" id="setAiEndpoint" value="${esc(settings.aiEndpoint || "http://localhost:20128/api/v1/chat/completions")}" placeholder="http://localhost:20128/api/v1/chat/completions"></div>
+              <div class="field"><label>API Key (opcional)</label><input type="password" id="setAiApiKey" value="${esc(settings.aiApiKey || "")}" placeholder="sk-..."></div>
+              <div class="field">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:8px 10px;border:1px solid var(--border);border-radius:9px;text-transform:none;font-family:var(--font-sans);font-size:12.5px;color:var(--text);">
+                  <input type="checkbox" id="setAiShowReasoning" ${settings.aiShowReasoning !== false ? "checked" : ""}> Exibir raciocínio do modelo
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid-2" style="grid-template-columns:minmax(240px, 310px) minmax(0, 1fr);align-items:start;">
+            <!-- Lista de Perfis de Agentes -->
+            <div class="card">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:6px;">${svgIcon("bot", 15)} Perfis de Agentes (${aiProfiles.length})</span>
+                <button type="button" class="btn btn-sm btn-neon" id="btnNewAgentProfile">${svgIcon("plus", 13)} Novo</button>
+              </h3>
+              <div id="agentProfilesList" style="display:flex;flex-direction:column;gap:7px;"></div>
+            </div>
+
+            <!-- Editor do Perfil Selecionado -->
+            <div class="card" id="agentProfileEditorCard"></div>
+          </div>
+        </div>
+
+        <!-- ==================== ATUALIZAÇÕES & BACKUPS TAB ==================== -->
+        <div class="settings-tab-panel ${isTab("atualizacoes") ? "active" : ""}" role="tabpanel" data-tab-panel="atualizacoes" ${isTab("atualizacoes") ? "" : "hidden"}>
+          <div class="grid-2">
+            <div class="card">
+              <h3 style="justify-content:flex-start;">${svgIcon("refresh", 15)} Atualizações (GitHub Releases)</h3>
+              <div style="padding:12px;border:1px solid var(--border);border-radius:10px;margin-bottom:12px;background:rgba(0,0,0,0.18);">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <strong>Versão Instalada: <span class="mono c-cyan">v${esc(appInfo.version)}</span></strong>
+                  <label style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer;">
+                    <input type="checkbox" id="setAutoUpd" ${settings.autoUpdate ? "checked" : ""}> Verificar ao iniciar
+                  </label>
+                </div>
+                <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px;" id="updMsg">
+                  ${esc(updaterState.message || "Pronto para verificar atualizações no GitHub.")}
+                </div>
+                ${updaterState.state === "downloading" ? `
+                  <div class="progress-track" style="margin-bottom:10px;">
+                    <div class="progress-fill" style="width:${Math.min(100, Math.round(updaterState.percent || 0))}%;"></div>
+                  </div>
+                ` : ""}
+                <div class="toolbar-group">
+                  <button type="button" class="btn btn-sm btn-neon" id="btnCheckUpd">${svgIcon("refresh", 13)} Procurar Atualizações</button>
+                  ${updaterState.state === "available" ? `
+                    <button type="button" class="btn btn-sm" id="btnDownloadUpd">${svgIcon("download", 13)} Baixar v${esc(updaterState.version || "")}</button>
+                    <button type="button" class="btn btn-sm btn-ghost" id="btnGoVersions">${svgIcon("package", 13)} Ver Notas</button>
+                  ` : ""}
+                  ${updaterState.state === "downloaded" ? `
+                    <button type="button" class="btn btn-sm btn-neon" id="btnInstallUpd">${svgIcon("zap", 13)} Opções de Instalação</button>
+                  ` : ""}
+                </div>
+                <p style="font-size:11px;color:var(--muted);margin:10px 0 0;">
+                  Política segura: nenhum download ou instalação ocorre sem sua confirmação explícita.
+                </p>
+              </div>
+
+              <div class="grid-2" style="margin-bottom:10px;">
+                <div class="field"><label>GitHub Owner</label><input type="text" id="setGhOwner" value="${esc(settings.githubOwner)}"></div>
+                <div class="field"><label>GitHub Repositório</label><input type="text" id="setGhRepo" value="${esc(settings.githubRepo)}"></div>
+              </div>
+
+              ${updaterState.releaseNotes ? `
+                <div class="section-micro"><span>NOVIDADES DA VERSÃO ${esc(updaterState.version || "")}</span></div>
+                <div class="version-body" style="max-height:200px;overflow:auto;">${renderSafeMarkdown(updaterState.releaseNotes)}</div>
+              ` : ""}
+            </div>
+
+            <div class="card">
+              <h3 style="justify-content:flex-start;">${svgIcon("database", 15)} Banco de Dados &amp; Backup Automático</h3>
+              <p style="color:var(--muted);font-size:12.5px;margin:0 0 12px;">
+                Seus projetos ficam salvos localmente. Exporte JSON manualmente ou use backups rotativos automáticos.
+              </p>
+              <div class="toolbar-group" style="margin-bottom:14px;">
+                <button type="button" class="btn btn-sm btn-neon" id="btnDuplicateProject">${svgIcon("duplicate", 13)} Duplicar Projeto Ativo</button>
+                <button type="button" class="btn btn-sm" id="btnLoadDemo">${svgIcon("package", 13)} Pacote Demo</button>
+                <button type="button" class="btn btn-sm" id="btnExportDb">${svgIcon("download", 13)} Exportar JSON</button>
+                <button type="button" class="btn btn-sm" id="btnImportDb">${svgIcon("upload", 13)} Importar JSON</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btnResetDb">${svgIcon("trash", 13)} Zerar Tudo</button>
+              </div>
+
+              <div class="section-micro"><span>BACKUP AUTOMÁTICO LOCAL AGENDADO</span></div>
+              <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px;">
+                <label class="hub-row" style="cursor:pointer;">
+                  <span>Ativar backup rotativo local</span>
+                  <input type="checkbox" id="setAutoBakEnabled" ${settings.autoBackup.enabled !== false ? "checked" : ""}>
+                </label>
+                <div class="grid-2" style="gap:8px;">
+                  <div class="field">
+                    <label>Intervalo</label>
+                    <select id="setAutoBakInterval">
+                      ${[15, 30, 60, 180].map(m => `<option value="${m}" ${Number(settings.autoBackup.intervalMinutes || 30) === m ? "selected" : ""}>A cada ${m} min</option>`).join("")}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Máximo retido</label>
+                    <select id="setAutoBakMax">
+                      ${[5, 10, 20].map(n => `<option value="${n}" ${Number(settings.autoBackup.maxBackups || 10) === n ? "selected" : ""}>Últimos ${n}</option>`).join("")}
+                    </select>
+                  </div>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span style="font-size:11px;color:var(--muted);" id="lblLastBak">
+                    ${settings.autoBackup.lastBackupAt ? `Último: ${esc(new Date(settings.autoBackup.lastBackupAt).toLocaleString("pt-BR"))}` : "Nenhum backup automático registrado."}
+                  </span>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="btn btn-sm btn-neon" id="btnBackupNow">${svgIcon("save", 13)} Backup Agora</button>
+                    <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshBackups" title="Atualizar lista">${svgIcon("refresh", 13)}</button>
+                  </div>
+                </div>
+              </div>
+              <div id="autoBackupList" style="display:flex;flex-direction:column;gap:5px;max-height:170px;overflow-y:auto;"></div>
+            </div>
+
+            <!-- Diagnóstico & Saúde do Sistema -->
+            <div class="card" style="grid-column:1 / -1;" id="systemDiagCard">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("heart-pulse", 15)} Diagnóstico &amp; Saúde do Sistema</span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm" id="btnPingAgentApi">${svgIcon("refresh", 13)} Testar Agent HTTP API</button>
+                  <button type="button" class="btn btn-sm btn-danger" id="btnCleanNotifAndTrash">${svgIcon("trash", 13)} Limpar Notificações Lidas &amp; Esvaziar Lixeira</button>
+                </div>
+              </h3>
+              <div id="systemDiagBody"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== VERSÕES TAB ==================== -->
+        <div class="settings-tab-panel ${isTab("versoes") ? "active" : ""}" role="tabpanel" data-tab-panel="versoes" ${isTab("versoes") ? "" : "hidden"}>
+          <div id="versions-tab-content">
+            <div class="versions-loading">Selecione a aba Versões para carregar os releases do GitHub...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  // ==================== SOCIAL LINKS RENDERER ====================
+  function renderSocialsList() {
+    const box = root.querySelector("#setSocialsList");
+    if (!box) return;
+    if (!user.socials.length) {
+      box.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:8px 10px;border:1px dashed var(--border);border-radius:9px;">Nenhuma rede social adicionada. Clique em <strong>+ Adicionar Rede/Link</strong> para incluir Instagram, LinkedIn, X, YouTube, Site ou links personalizados.</div>`;
+      return;
+    }
+    box.innerHTML = user.socials.map((soc, idx) => {
+      const typeInfo = SOCIAL_TYPES.find(t => t.id === soc.type) || SOCIAL_TYPES[SOCIAL_TYPES.length - 1];
+      return `
+        <div style="display:grid;grid-template-columns:150px 150px minmax(0,1fr) auto;gap:8px;align-items:center;" data-soc-row="${idx}">
+          <select data-soc-type="${idx}">
+            ${SOCIAL_TYPES.map(t => `<option value="${t.id}" ${(soc.type || "custom") === t.id ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
+          </select>
+          <input type="text" data-soc-label="${idx}" value="${esc(soc.label || typeInfo.label)}" placeholder="Rótulo">
+          <input type="text" data-soc-url="${idx}" value="${esc(soc.url || "")}" placeholder="${esc(typeInfo.placeholder)}">
+          <button type="button" class="btn btn-sm btn-ghost" data-soc-rm="${idx}" title="Remover link">✕</button>
+        </div>
+      `;
+    }).join("");
+
+    box.querySelectorAll("[data-soc-type]").forEach(sel => {
+      sel.onchange = () => {
+        const idx = Number(sel.dataset.socType);
+        const tInfo = SOCIAL_TYPES.find(t => t.id === sel.value) || SOCIAL_TYPES[5];
+        const prevInfo = SOCIAL_TYPES.find(t => t.id === user.socials[idx].type);
+        user.socials[idx].type = sel.value;
+        if (!user.socials[idx].label || (prevInfo && user.socials[idx].label === prevInfo.label)) {
+          user.socials[idx].label = tInfo.id === "custom" ? "" : tInfo.label;
+        }
+        syncUserProfileToTeam();
+        store.save(true, true);
+        renderSocialsList();
+      };
+    });
+    box.querySelectorAll("[data-soc-label]").forEach(inp => {
+      inp.oninput = () => {
+        const idx = Number(inp.dataset.socLabel);
+        user.socials[idx].label = inp.value;
+        syncUserProfileToTeam();
+        store.save(true, true);
+      };
+    });
+    box.querySelectorAll("[data-soc-url]").forEach(inp => {
+      inp.oninput = () => {
+        const idx = Number(inp.dataset.socUrl);
+        user.socials[idx].url = inp.value.trim();
+        syncUserProfileToTeam();
+        store.save(true, true);
+      };
+    });
+    box.querySelectorAll("[data-soc-rm]").forEach(btn => {
+      btn.onclick = () => {
+        user.socials.splice(Number(btn.dataset.socRm), 1);
+        syncUserProfileToTeam();
+        store.save(true, true);
+        renderSocialsList();
+      };
+    });
+  }
+  renderSocialsList();
+
+  // ==================== AI AGENTS TAB RENDERER ====================
+  function renderAgentsTab() {
+    const listEl = root.querySelector("#agentProfilesList");
+    const editorEl = root.querySelector("#agentProfileEditorCard");
+    if (!listEl || !editorEl) return;
+
+    const profiles = ensureAiProfiles(settings);
+    const current = profiles.find(p => p.id === selectedAgentProfileId) || profiles[0];
+    selectedAgentProfileId = current.id;
+    const isActive = settings.activeAiProfileId === current.id;
+    const groups = getAvailableGroupsForAgent();
+
+    listEl.innerHTML = profiles.map(p => {
+      const act = settings.activeAiProfileId === p.id;
+      const sel = current.id === p.id;
+      return `
+        <button type="button" class="ai-agent-tab ${sel ? "active" : ""}" data-agent-pick="${esc(p.id)}" style="border:1px solid ${sel ? "var(--neon-cyan)" : "var(--border)"};">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">@${esc(p.name)}</strong>
+              ${act ? `<span class="chip chip-cyan" style="font-size:9.5px;padding:1px 6px;display:inline-flex;align-items:center;gap:3px;">${svgIcon("star", 10)} Ativo</span>` : ""}
+            </div>
+            <div style="font-size:11px;color:var(--muted);margin-top:2px;display:flex;gap:6px;flex-wrap:wrap;">
+              <span class="mono">${esc(p.model || "combo1")}</span>
+              <span>•</span>
+              <span>${p.respondMode === "always" ? "Responder sempre" : "Somente @menção"}</span>
+            </div>
+          </div>
+        </button>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll("[data-agent-pick]").forEach(btn => {
+      btn.onclick = () => {
+        selectedAgentProfileId = btn.dataset.agentPick;
+        renderAgentsTab();
+      };
+    });
+
+    editorEl.innerHTML = `
+      <h3>
+        <span style="display:inline-flex;align-items:center;gap:6px;">${svgIcon("bot", 15)} Perfil: @${esc(current.name)}</span>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${isActive
+            ? `<span class="chip chip-cyan" style="display:inline-flex;align-items:center;gap:4px;">${svgIcon("star", 11)} Perfil Ativo</span>`
+            : `<button type="button" class="btn btn-sm btn-neon" id="btnActivateAgent">${svgIcon("star", 12)} Selecionar Ativo</button>`}
+          <button type="button" class="btn btn-sm" id="btnDuplicateAgent">${svgIcon("duplicate", 12)} Duplicar</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnDeleteAgent">${svgIcon("trash", 12)} Excluir</button>
+        </div>
+      </h3>
+
+      <div class="grid-3" style="margin-bottom:12px;">
+        <div class="field">
+          <label>Nome do Agente (chamado por @)</label>
+          <input type="text" id="agName" value="${esc(current.name)}" placeholder="Ex: StageBot">
+        </div>
+        <div class="field">
+          <label>Modelo</label>
+          <input type="text" id="agModel" value="${esc(current.model || "combo1")}" placeholder="Ex: combo1, gpt-4o...">
+        </div>
+        <div class="field">
+          <label>Modo de Resposta Padrão</label>
+          <select id="agRespondMode">
+            <option value="mention" ${current.respondMode !== "always" ? "selected" : ""}>Somente quando mencionado com @ (Padrão)</option>
+            <option value="always" ${current.respondMode === "always" ? "selected" : ""}>Responder sempre</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field" style="margin-bottom:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <label style="margin:0;">Instruções / System Prompt do Agente</label>
+          <button type="button" class="btn btn-sm btn-ghost" id="btnResetAgentPrompt" style="padding:3px 8px;font-size:11px;">↺ Restaurar Padrão STAGE//OS</button>
+        </div>
+        <textarea id="agInstructions" rows="10" style="font-family:var(--font-mono);font-size:12px;line-height:1.5;" placeholder="Defina a persona, capacidades e regras de atuação do agente...">${esc(current.instructions || "")}</textarea>
+      </div>
+
+      <div class="section-micro"><span>PARTICIPAÇÃO EM GRUPOS &amp; COMPORTAMENTO POR GRUPO</span></div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+        Escolha em quais chats/grupos este agente participa e se ele responde apenas quando chamado por <strong>@${esc(current.name)}</strong>, sempre ou silenciado.
+      </p>
+      <div style="display:flex;flex-direction:column;gap:7px;">
+        ${groups.map(g => {
+          const cfg = current.groups?.[g.id] || { enabled: true, mode: "inherit" };
+          const enabled = cfg.enabled !== false;
+          const mode = cfg.mode || "inherit";
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--border);border-radius:9px;background:rgba(255,255,255,0.02);">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:600;">
+                <input type="checkbox" data-ag-grp-en="${esc(g.id)}" ${enabled ? "checked" : ""}>
+                <span style="display:inline-flex;align-items:center;gap:6px;">${g.isGeneral ? svgIcon("globe", 13) : svgIcon("messages", 13)} ${esc(g.name)}</span>
+              </label>
+              <select data-ag-grp-mode="${esc(g.id)}" style="width:240px;font-size:12px;" ${!enabled ? "disabled" : ""}>
+                <option value="inherit" ${mode === "inherit" ? "selected" : ""}>Seguir modo padrão do agente</option>
+                <option value="mention" ${mode === "mention" ? "selected" : ""}>Somente quando mencionado (@)</option>
+                <option value="always" ${mode === "always" ? "selected" : ""}>Responder sempre neste grupo</option>
+                <option value="muted" ${mode === "muted" ? "selected" : ""}>Silenciado (apenas leitura)</option>
+              </select>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    `;
+
+    editorEl.querySelector("#btnActivateAgent")?.addEventListener("click", () => {
+      settings.activeAiProfileId = current.id;
+      syncActiveProfileToBotPolicy(settings);
+      store.save(false, true);
+      renderAgentsTab();
+      ui.toast(`Agente "@${current.name}" selecionado como ativo!`);
+    });
+
+    editorEl.querySelector("#btnDuplicateAgent").onclick = () => {
+      const copy = structuredClone(current);
+      copy.id = "agent-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+      copy.name = `${current.name} Cópia`;
+      settings.aiProfiles.push(copy);
+      selectedAgentProfileId = copy.id;
+      store.save(false, true);
+      renderAgentsTab();
+      ui.toast(`Perfil "${copy.name}" duplicado!`);
+    };
+
+    editorEl.querySelector("#btnDeleteAgent").onclick = () => {
+      if (settings.aiProfiles.length <= 1) {
+        return ui.toast("Mantenha pelo menos 1 perfil de agente configurado.");
+      }
+      ui.confirmModal("Excluir Perfil de Agente?", `Remover permanentemente o perfil "@${current.name}"?`, () => {
+        settings.aiProfiles = settings.aiProfiles.filter(p => p.id !== current.id);
+        if (settings.activeAiProfileId === current.id) {
+          settings.activeAiProfileId = settings.aiProfiles[0].id;
+          syncActiveProfileToBotPolicy(settings);
+        }
+        selectedAgentProfileId = settings.activeAiProfileId;
+        store.save(false, true);
+        renderAgentsTab();
+        ui.toast("Perfil de agente excluído.");
+      });
+    };
+
+    editorEl.querySelector("#agName").oninput = (e) => {
+      current.name = e.target.value.trim() || "StageBot";
+      if (isActive) syncActiveProfileToBotPolicy(settings);
+      store.save(false, true);
+      const pill = listEl.querySelector(`[data-agent-pick="${CSS.escape(current.id)}"] strong`);
+      if (pill) pill.textContent = `@${current.name}`;
+    };
+
+    editorEl.querySelector("#agModel").oninput = (e) => {
+      current.model = e.target.value.trim() || "combo1";
+      if (isActive) syncActiveProfileToBotPolicy(settings);
+      store.save(false, true);
+    };
+
+    editorEl.querySelector("#agRespondMode").onchange = (e) => {
+      current.respondMode = e.target.value;
+      if (isActive) syncActiveProfileToBotPolicy(settings);
+      store.save(false, true);
+      renderAgentsTab();
+    };
+
+    editorEl.querySelector("#agInstructions").oninput = (e) => {
+      current.instructions = e.target.value;
+      store.save(false, true);
+    };
+
+    editorEl.querySelector("#btnResetAgentPrompt").onclick = () => {
+      ui.confirmModal("Restaurar Instruções Padrão?", "Substituir o System Prompt atual pelas instruções padrão completas do STAGE//OS?", () => {
+        current.instructions = getDefaultAgentTemplate().instructions;
+        store.save(false, true);
+        renderAgentsTab();
+        ui.toast("Instruções padrão restauradas!");
+      });
+    };
+
+    editorEl.querySelectorAll("[data-ag-grp-en]").forEach(chk => {
+      chk.onchange = () => {
+        const gid = chk.dataset.agGrpEn;
+        current.groups = current.groups || {};
+        const prev = current.groups[gid] || { enabled: true, mode: "inherit" };
+        current.groups[gid] = { ...prev, enabled: chk.checked };
+        store.save(true, true);
+        if (isActive) collab.broadcastBotInfo?.();
+        renderAgentsTab();
+      };
+    });
+
+    editorEl.querySelectorAll("[data-ag-grp-mode]").forEach(sel => {
+      sel.onchange = () => {
+        const gid = sel.dataset.agGrpMode;
+        current.groups = current.groups || {};
+        const prev = current.groups[gid] || { enabled: true, mode: "inherit" };
+        current.groups[gid] = { ...prev, mode: sel.value };
+        store.save(true, true);
+        if (isActive) collab.broadcastBotInfo?.();
+      };
+    });
+  }
+  renderAgentsTab();
+
+  // ==================== VERSIONS TAB LOGIC ====================
+  async function fetchReleases(force = false) {
+    const owner = (settings.githubOwner || "DyFuchs").trim();
+    const repo = (settings.githubRepo || "stageOS").trim();
+    if (versionsState.loading) return;
+    if (!force && versionsState.fetchedOnce && versionsState.owner === owner && versionsState.repo === repo) {
+      renderVersionsTab();
+      return;
+    }
+
+    versionsState.loading = true;
+    versionsState.error = null;
+    versionsState.owner = owner;
+    versionsState.repo = repo;
+    renderVersionsTab();
+
+    try {
+      const response = await fetch(
+        `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases?per_page=20`,
+        { headers: { Accept: "application/vnd.github.v3+json" } }
+      );
+      if (!response.ok) {
+        throw new Error(response.status === 404
+          ? `Repositório ou releases não encontrados em ${owner}/${repo} (404).`
+          : `GitHub API: HTTP ${response.status}`);
+      }
+      const releases = await response.json();
+      versionsState.releases = Array.isArray(releases) ? releases : [];
+      versionsState.selectedVersion = versionsState.releases[0]?.tag_name || null;
+      versionsState.fetchedOnce = true;
+      settings.cachedReleases = versionsState.releases.slice(0, 10).map(r => ({
+        tag_name: r.tag_name,
+        published_at: r.published_at,
+        prerelease: r.prerelease,
+        draft: r.draft,
+        body: r.body,
+        assets: (r.assets || []).map(a => ({ name: a.name, size: a.size, browser_download_url: a.browser_download_url }))
+      }));
+      store.save(false, true);
+    } catch (err) {
+      versionsState.error = err.message;
+      const cached = settings.cachedReleases;
+      if (Array.isArray(cached) && cached.length) {
+        versionsState.releases = cached;
+        versionsState.selectedVersion = cached[0]?.tag_name || null;
+      }
+    } finally {
+      versionsState.loading = false;
+      renderVersionsTab();
+    }
+  }
+
+  function renderVersionsTab() {
+    const versionTab = root.querySelector("#versions-tab-content");
+    if (!versionTab) return;
+
+    const { releases, loading, error, selectedVersion } = versionsState;
+    const selectedRelease = releases.find(r => r.tag_name === selectedVersion) || releases[0];
+    const owner = settings.githubOwner || "DyFuchs";
+    const repo = settings.githubRepo || "stageOS";
+
+    const releasesHtml = releases.map(r => `
+      <button type="button" class="version-item ${r.tag_name === selectedRelease?.tag_name ? "active" : ""}" data-version="${esc(r.tag_name)}" ${loading ? "disabled" : ""}>
+        <span class="version-tag">${esc(r.tag_name)}</span>
+        <span class="version-date">${r.published_at ? new Date(r.published_at).toLocaleDateString("pt-BR") : "—"}</span>
+      </button>
+    `).join("");
+
+    let contentHtml = "";
+    if (loading && releases.length === 0) {
+      contentHtml = `<div class="versions-loading">Consultando releases de ${esc(owner)}/${esc(repo)}...</div>`;
+    } else if (error && releases.length === 0) {
+      contentHtml = `
+        <div class="versions-error">
+          <div>${esc(error)}</div>
+          <button type="button" class="btn btn-sm" id="btnRetryReleases" style="margin-top:10px;">↻ Tentar novamente</button>
+        </div>
+      `;
+    } else if (releases.length === 0) {
+      contentHtml = `<div class="versions-empty">Nenhum release publicado ainda em <strong>${esc(owner)}/${esc(repo)}</strong>.</div>`;
+    } else if (selectedRelease) {
+      const assets = selectedRelease.assets || [];
+      const assetHtml = assets.map(a => `
+        <button type="button" class="version-asset-btn" data-url="${esc(a.browser_download_url)}" data-filename="${esc(a.name)}">
+          <span class="asset-name">${esc(a.name)}</span>
+          <span class="asset-size">(${Math.max(0.1, Math.round((a.size || 0) / 1024 / 1024 * 10) / 10)} MB)</span>
+          <span class="asset-download">↓ Baixar</span>
+        </button>
+      `).join("");
+
+      contentHtml = `
+        <div class="version-detail">
+          <div class="version-header">
+            <h4>${esc(selectedRelease.tag_name)}</h4>
+            <span class="version-meta">
+              ${selectedRelease.published_at ? `Publicado em ${new Date(selectedRelease.published_at).toLocaleDateString("pt-BR")}` : ""}
+              ${selectedRelease.prerelease ? `<span class="chip chip-warn" style="margin-left:6px;">Pré-release</span>` : ""}
+              ${selectedRelease.draft ? `<span class="chip" style="margin-left:6px;">Rascunho</span>` : ""}
+            </span>
+          </div>
+          <div class="version-body">${renderSafeMarkdown(selectedRelease.body || "Sem notas de release.")}</div>
+          ${assetHtml ? `<div class="version-assets">${assetHtml}</div>` : `<p style="color:var(--muted);font-size:12px;">Nenhum instalador anexado a este release.</p>`}
+        </div>
+      `;
+    }
+
+    versionTab.innerHTML = `
+      <div class="versions-split">
+        <div class="versions-list">
+          <div class="versions-list-header">
+            <strong>${esc(owner)}/${esc(repo)}</strong>
+            <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshReleases" ${loading ? "disabled" : ""}>↻ Atualizar</button>
+          </div>
+          <div class="versions-list-body">
+            ${releasesHtml || (loading ? `<div class="versions-loading">Carregando...</div>` : `<div class="versions-empty">Sem releases</div>`)}
+          </div>
+        </div>
+        <div class="versions-detail" id="versions-detail-panel">
+          ${contentHtml}
+        </div>
+      </div>
+    `;
+
+    versionTab.querySelectorAll(".version-item").forEach(btn => {
+      btn.onclick = () => {
+        versionsState.selectedVersion = btn.dataset.version;
+        renderVersionsTab();
+      };
+    });
+    versionTab.querySelector("#btnRefreshReleases")?.addEventListener("click", () => fetchReleases(true));
+    versionTab.querySelector("#btnRetryReleases")?.addEventListener("click", () => fetchReleases(true));
+    versionTab.querySelectorAll(".version-asset-btn").forEach(btn => {
+      btn.onclick = () => downloadAsset(btn.dataset.url, btn.dataset.filename);
+    });
+  }
+
+  async function downloadAsset(url, filename) {
+    if (!window.electronAPI?.downloadAsset) {
+      window.open(url, "_blank", "noopener");
+      return;
+    }
+
+    let cancelled = false;
+    let lastReceived = 0;
+    let lastTime = Date.now();
+    let unsubscribe = null;
+
+    ui.openModal(`Baixando ${filename}`, `
+      <div class="download-progress-modal-content">
+        <div class="download-progress-version">${esc(filename)}</div>
+        <div class="download-progress-bar-wrap">
+          <div class="download-progress-bar" id="assetDownloadBar" style="width:0%"></div>
+        </div>
+        <div class="download-progress-stats">
+          <span id="assetDownloadReceived">0 MB</span>
+          <span id="assetDownloadPercent">0%</span>
+          <span id="assetDownloadSpeed">—</span>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+          <button type="button" class="btn btn-ghost btn-sm" id="assetDownloadCancel">Cancelar Download</button>
+        </div>
+      </div>
+    `, (body) => {
+      const bar = body.querySelector("#assetDownloadBar");
+      const receivedEl = body.querySelector("#assetDownloadReceived");
+      const percentEl = body.querySelector("#assetDownloadPercent");
+      const speedEl = body.querySelector("#assetDownloadSpeed");
+
+      const cleanup = () => {
+        if (typeof unsubscribe === "function") {
+          unsubscribe();
+          unsubscribe = null;
+        }
+      };
+
+      body.querySelector("#assetDownloadCancel").onclick = async () => {
+        cancelled = true;
+        cleanup();
+        try { await window.electronAPI.cancelAssetDownload?.(); } catch (_) {}
+        ui.closeModal();
+        ui.toast("Download cancelado.");
+      };
+
+      unsubscribe = window.electronAPI.onAssetDownloadProgress((progress) => {
+        if (cancelled || !progress) return;
+        const { state, received = 0, total = 0, percent = 0, error } = progress;
+
+        if (state === "downloading") {
+          const now = Date.now();
+          const dt = (now - lastTime) / 1000;
+          if (dt > 0.15) {
+            const speed = Math.max(0, (received - lastReceived) / dt / 1024 / 1024);
+            speedEl.textContent = `${speed.toFixed(1)} MB/s`;
+            lastReceived = received;
+            lastTime = now;
+          }
+          if (total > 0 && percent >= 0) {
+            bar.style.width = `${percent}%`;
+            percentEl.textContent = `${percent}%`;
+            receivedEl.textContent = `${(received / 1024 / 1024).toFixed(1)} MB / ${(total / 1024 / 1024).toFixed(1)} MB`;
+          } else {
+            receivedEl.textContent = `${(received / 1024 / 1024).toFixed(1)} MB`;
+            percentEl.textContent = "—";
+          }
+        } else if (state === "completed") {
+          cleanup();
+          ui.closeModal();
+          showRestartDialog(filename);
+        } else if (state === "canceled") {
+          cleanup();
+          ui.closeModal();
+        } else if (state === "error") {
+          cleanup();
+          ui.closeModal();
+          ui.toast(`Erro no download: ${error || "falha desconhecida"}`);
+        }
+      });
+
+      window.electronAPI.downloadAsset(url, filename).then((res) => {
+        if (res && !res.ok && !res.canceled && !cancelled) {
+          cleanup();
+          ui.closeModal();
+          ui.toast(res.message || "Não foi possível baixar o arquivo.");
+        }
+      }).catch((err) => {
+        if (!cancelled) {
+          cleanup();
+          ui.closeModal();
+          ui.toast(`Erro: ${err.message}`);
+        }
+      });
+    });
+  }
+
+  function showRestartDialog(filename) {
+    ui.openModal("Download Concluído", `
+      <p style="margin:0 0 8px;color:var(--text);">O arquivo <strong>${esc(filename)}</strong> foi baixado com sucesso.</p>
+      <p style="margin:0 0 14px;color:var(--muted);font-size:12.5px;">Você pode reiniciar o aplicativo agora ou aplicar depois.</p>
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-ghost" id="rsCancel">Cancelar</button>
+        <button type="button" class="btn" id="rsLater">Atualizar ao reiniciar</button>
+        <button type="button" class="btn btn-neon" id="rsNow">${svgIcon("zap", 13)} Reiniciar e atualizar</button>
+      </div>
+    `, (body) => {
+      body.querySelector("#rsCancel").onclick = () => ui.closeModal();
+      body.querySelector("#rsLater").onclick = async () => {
+        await window.electronAPI?.setInstallOnQuit?.(true);
+        ui.closeModal();
+        ui.toast("Aplicação agendada para o próximo reinício.");
+      };
+      body.querySelector("#rsNow").onclick = async () => {
+        ui.closeModal();
+        await window.electronAPI?.restartApp?.();
+      };
+    });
+  }
+
+  if (activeSettingsTab === "versoes") {
+    fetchReleases(false);
+  }
+
+  // ==================== TAB SWITCHING ====================
+  function switchTab(tab) {
+    setSettingsActiveTab(tab);
+    root.querySelectorAll(".settings-tab-btn").forEach(b => {
+      const act = b.dataset.tab === tab;
+      b.classList.toggle("active", act);
+      b.setAttribute("aria-selected", String(act));
+    });
+    root.querySelectorAll(".settings-tab-panel").forEach(p => {
+      const act = p.dataset.tabPanel === tab;
+      p.classList.toggle("active", act);
+      p.hidden = !act;
+    });
+    if (tab === "versoes") fetchReleases(false);
+    if (tab === "agentes") renderAgentsTab();
+  }
+
+  root.querySelectorAll(".settings-tab-btn").forEach(btn => {
+    btn.onclick = () => switchTab(btn.dataset.tab);
+  });
+
+  // ==================== PROFILE HANDLERS ====================
+  const refreshAvatarPreview = () => {
+    const prev = root.querySelector("#setAvatarPreview");
+    if (prev) prev.innerHTML = renderAvatarPreviewHtml(store.session.name, store.session.color, user.avatar, 60);
+  };
+
+  root.querySelector("#setUserName").oninput = (e) => {
+    const prevName = store.session.name;
+    store.session.name = e.target.value;
+    if (!store.session.isTestPeer) user.name = e.target.value;
+    syncUserProfileToTeam(prevName);
+    refreshAvatarPreview();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserColor").onchange = (e) => {
+    store.session.color = e.target.value;
+    if (!store.session.isTestPeer) user.color = e.target.value;
+    syncUserProfileToTeam();
+    refreshAvatarPreview();
+    store.save(true);
+  };
+  root.querySelector("#setUserAvatar").oninput = (e) => {
+    user.avatar = e.target.value.trim();
+    syncUserProfileToTeam();
+    refreshAvatarPreview();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserAvatarFile").onchange = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 250 * 1024) {
+      return ui.toast("Escolha uma imagem de até 250 KB ou informe uma URL.");
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      user.avatar = String(reader.result || "");
+      syncUserProfileToTeam();
+      store.save(true);
+      ui.toast("Foto de perfil atualizada!");
+    };
+    reader.readAsDataURL(file);
+  };
+  root.querySelector("#btnClearAvatar")?.addEventListener("click", () => {
+    user.avatar = "";
+    syncUserProfileToTeam();
+    store.save(true);
+    ui.toast("Foto removida (usando iniciais).");
+  });
+
+  root.querySelector("#setUserBio").oninput = (e) => {
+    user.bio = e.target.value;
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserEmail").oninput = (e) => {
+    user.email = e.target.value.trim();
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserPhone").oninput = (e) => {
+    user.contacts.phone = e.target.value;
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserWhatsapp").oninput = (e) => {
+    user.contacts.whatsapp = e.target.value;
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserWebsite").oninput = (e) => {
+    user.contacts.website = e.target.value.trim();
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserPix").oninput = (e) => {
+    user.pixKey = e.target.value.trim();
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#setUserGithub").oninput = (e) => {
+    user.github = e.target.value.trim();
+    syncUserProfileToTeam();
+    store.save(true, true);
+  };
+  root.querySelector("#btnAddSocialLink").onclick = () => {
+    user.socials.push({ type: "instagram", label: "Instagram", url: "" });
+    syncUserProfileToTeam();
+    store.save(true, true);
+    renderSocialsList();
+  };
+
+  // ==================== HOST & GERAL HANDLERS ====================
+  const btnCopyTok = root.querySelector("#btnCopyPartToken");
+  if (btnCopyTok) {
+    btnCopyTok.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(appInfo.participantToken || "");
+        ui.toast("Token de Participante copiado!");
+      } catch (_) {
+        ui.toast("Copie o token manualmente.");
+      }
+    };
+  }
+
+  root.querySelectorAll("[data-preset-pick]").forEach(btn => {
+    btn.onclick = () => {
+      settings.colorPreset = btn.dataset.presetPick;
+      ui.applySettings();
+      store.save(false);
+    };
+  });
+
+  const btnToggleHost = root.querySelector("#btnToggleHost");
+  btnToggleHost.onclick = async () => {
+    if (!window.electronAPI?.startCollabHost) return ui.toast("Disponível no app Desktop Electron.");
+    if (appInfo.serverRunning) {
+      btnToggleHost.disabled = true;
+      try {
+        await window.electronAPI.stopCollabHost();
+        collab.disconnect();
+        appInfo.serverRunning = false;
+        appInfo.hostToken = "";
+        appInfo.participantToken = "";
+        ui.toast("Host encerrado.");
+        store.save(false);
+      } finally {
+        btnToggleHost.disabled = false;
+      }
+      return;
+    }
+
+    const room = root.querySelector("#setRoom").value.trim() || "sala-producao";
+    const password = root.querySelector("#setPass").value;
+    store.session.name = root.querySelector("#setUserName").value.trim() || "Host";
+    store.session.color = root.querySelector("#setUserColor").value;
+    if (!store.session.isTestPeer) {
+      user.name = store.session.name;
+      user.color = store.session.color;
+    }
+    syncUserProfileToTeam();
+    settings.collabRoom = room;
+    settings.collabPassword = password;
+
+    btnToggleHost.disabled = true;
+    btnToggleHost.textContent = "Iniciando Host...";
+
+    try {
+      const res = await window.electronAPI.startCollabHost({
+        port: 8787,
+        room,
+        password,
+        initialState: { projects: store.state.projects, activeProjectId: store.state.activeProjectId }
+      });
+      if (!res?.ok) {
+        ui.toast(res?.message || "Erro ao abrir servidor na porta 8787.");
+        return;
+      }
+
+      const activeRoom = res.room || room;
+      const activePort = res.port || 8787;
+      const hostToken = String(res.hostToken || "").trim();
+
+      appInfo.serverRunning = true;
+      appInfo.serverPort = activePort;
+      appInfo.hostRoom = activeRoom;
+      appInfo.hasPassword = Boolean(res.hasPassword);
+      appInfo.localIPs = res.ips || [];
+      appInfo.hostToken = hostToken;
+      appInfo.participantToken = res.participantToken || "";
+
+      const joinRes = await collab.connectToRoom({
+        url: `ws://localhost:${activePort}`,
+        room: activeRoom,
+        password,
+        token: hostToken,
+        isHost: true
+      });
+      if (joinRes?.ok) {
+        ui.playRoomEntryAnimation({
+          room: activeRoom,
+          userName: store.session.name,
+          projectCount: store.state.projects.length,
+          isHost: true
+        });
+        ui.toast(`Sala "${activeRoom}" hospedada e conectada!`);
+      } else {
+        ui.toast(joinRes?.reason || "Host aberto, mas falha ao conectar localmente.");
+      }
+      store.save(false);
+    } catch (err) {
+      ui.toast(`Erro ao hospedar sala: ${err?.message || err}`);
+    } finally {
+      btnToggleHost.disabled = false;
+      btnToggleHost.textContent = appInfo.serverRunning ? "⏹ Parar Host" : "▶ Hospedar Sala (Este PC)";
+    }
+  };
+
+  root.querySelector("#btnOpenJoinModal").onclick = () => ui.openJoinRoomModal();
+  root.querySelector("#btnOpenSecondWin").onclick = () => {
+    if (window.electronAPI?.openNewWindow) window.electronAPI.openNewWindow(true);
+    else window.open(window.location.href + "?peer=2&clean=1", "_blank");
+  };
+
+  root.querySelector("#setTheme").onchange = (e) => { settings.theme = e.target.value; ui.applySettings(); store.save(false); };
+  root.querySelector("#setScreenMode").onchange = (e) => { settings.screenMode = e.target.value; store.save(false, true); window.electronAPI?.setWindowMode?.(settings.screenMode); };
+  root.querySelector("#setDensity")?.addEventListener("change", (e) => {
+    settings.density = e.target.value;
+    if (settings.density === "default") delete document.documentElement.dataset.density;
+    else document.documentElement.dataset.density = settings.density;
+    store.save(false, true);
+    ui.toast(`Densidade da interface: ${settings.density}.`);
+  });
+  if (settings.density && settings.density !== "default") {
+    document.documentElement.dataset.density = settings.density;
+  }
+  root.querySelector("#setFontSize").oninput = (e) => {
+    settings.fontSize = Number(e.target.value);
+    root.querySelector("#lblFontVal").textContent = `${settings.fontSize}px`;
+    ui.applySettings();
+    store.save(false, true);
+  };
+  root.querySelector("#setZoom").oninput = (e) => {
+    settings.zoom = Number(e.target.value);
+    root.querySelector("#lblZoomVal").textContent = `${Math.round(settings.zoom * 100)}%`;
+    ui.applySettings();
+    store.save(false, true);
+  };
+
+  root.querySelector("#setOrbCollabHub").onchange = (e) => {
+    settings.floatingOrbs.collabHub = e.target.checked;
+    settings.floatingOrbs.taskDock = e.target.checked;
+    store.save(false, true);
+    collab.renderHub();
+    ui.toast(e.target.checked ? "Bolinha Acesso Rápido ativada." : "Bolinha Acesso Rápido ocultada.");
+  };
+
+  // ==================== SHOTGUN INTEGRATION HANDLERS ====================
+  const sgKeyInp = root.querySelector("#setShotgunKey");
+  const sgOrgInp = root.querySelector("#setShotgunOrg");
+  const sgToggleBtn = root.querySelector("#btnToggleShotgunKey");
+  const sgSyncBtn = root.querySelector("#btnTestSyncShotgun");
+  const sgStatus = root.querySelector("#shotgunStatusMsg");
+  const sgEventsBox = root.querySelector("#shotgunEventsList");
+
+  if (sgKeyInp) {
+    sgKeyInp.oninput = (e) => {
+      settings.shotgunApiKey = e.target.value.trim();
+      store.save(false, true);
+    };
+  }
+  if (sgOrgInp) {
+    sgOrgInp.oninput = (e) => {
+      settings.shotgunOrganizerId = e.target.value.trim();
+      store.save(false, true);
+    };
+  }
+  if (sgToggleBtn && sgKeyInp) {
+    sgToggleBtn.onclick = () => {
+      sgKeyInp.type = sgKeyInp.type === "password" ? "text" : "password";
+    };
+  }
+  if (sgSyncBtn) {
+    sgSyncBtn.onclick = async () => {
+      const apiKey = (settings.shotgunApiKey || "").trim();
+      const orgId = (settings.shotgunOrganizerId || "").trim();
+      if (!apiKey || !orgId) {
+        return ui.toast("Informe a Shotgun API Key e o Organizer ID.");
+      }
+      sgSyncBtn.disabled = true;
+      if (sgStatus) sgStatus.textContent = "Consultando eventos na Shotgun...";
+      try {
+        const res = await fetchShotgunEvents(apiKey, orgId);
+        const events = Array.isArray(res?.events) ? res.events : (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []));
+        if (!res?.ok && !events.length) {
+          if (sgStatus) sgStatus.textContent = res?.error || "Falha ao consultar Shotgun API.";
+          ui.toast(res?.error || "Erro ao conectar à Shotgun.");
+          return;
+        }
+        if (sgStatus) sgStatus.textContent = `Conexão OK! ${events.length} evento(s) encontrado(s).`;
+        if (sgEventsBox) {
+          sgEventsBox.innerHTML = events.length ? events.slice(0, 10).map(ev => {
+            const eid = ev.id || ev.eventId || "";
+            const ename = ev.name || ev.title || `Evento #${eid}`;
+            const edate = ev.startTime || ev.start_time || ev.date || "";
+            return `
+              <div class="hub-row" style="padding:7px 10px;">
+                <div style="min-width:0;flex:1;">
+                  <strong style="font-size:12.5px;">${esc(ename)}</strong>
+                  <div class="mono" style="font-size:10.5px;color:var(--muted);">ID: ${esc(eid)} ${edate ? `• ${esc(String(edate).slice(0, 10))}` : ""}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-neon" data-sg-sync-ev="${esc(eid)}">${svgIcon("download", 12)} Sincronizar p/ Projeto</button>
+              </div>
+            `;
+          }).join("") : `<div style="font-size:12px;color:var(--muted);">Nenhum evento listado para o Organizer ID ${esc(orgId)}.</div>`;
+
+          sgEventsBox.querySelectorAll("[data-sg-sync-ev]").forEach(btn => {
+            btn.onclick = async () => {
+              const proj = store.getActiveProject();
+              if (!proj) return ui.toast("Selecione ou crie um projeto antes de sincronizar.");
+              btn.disabled = true;
+              btn.textContent = "Sincronizando...";
+              try {
+                const syncRes = await syncShotgunToProject(proj, apiKey, orgId, btn.dataset.sgSyncEv);
+                store.save(true);
+                ui.toast(syncRes?.summary || "Evento Shotgun sincronizado com o projeto!");
+              } catch (err) {
+                ui.toast(`Erro ao sincronizar: ${err.message}`);
+              } finally {
+                btn.disabled = false;
+                btn.innerHTML = `${svgIcon("download", 12)} Sincronizar p/ Projeto`;
+              }
+            };
+          });
+        }
+      } catch (err) {
+        if (sgStatus) sgStatus.textContent = `Erro: ${err.message}`;
+        ui.toast(`Erro Shotgun: ${err.message}`);
+      } finally {
+        sgSyncBtn.disabled = false;
+      }
+    };
+  }
+
+  // Layout Profiles
+  root.querySelector("#setProfSelect").onchange = (e) => { store.state.activeProfileId = e.target.value; store.save(false); };
+  root.querySelector("#btnNewProfile").onclick = () => {
+    ui.promptModal("Novo Perfil de Módulos", "Nome do perfil", "Ex: Equipe Técnica / Backstage", (name) => {
+      const id = "prof-" + Date.now().toString(36);
+      layoutProfiles.push({ id, name, modules: [...activeProf.modules] });
+      store.state.activeProfileId = id;
+      store.save(false);
+      ui.toast("Perfil criado!");
+    });
+  };
+  root.querySelectorAll("[data-pmod]").forEach(chk => {
+    chk.onchange = () => {
+      const mid = chk.dataset.pmod;
+      if (chk.checked && !activeProf.modules.includes(mid)) activeProf.modules.push(mid);
+      else if (!chk.checked) activeProf.modules = activeProf.modules.filter(x => x !== mid);
+      store.save(false);
+    };
+  });
+
+  // ==================== AI AGENTS CONNECTION & CREATE HANDLERS ====================
+  root.querySelector("#setAiEndpoint").oninput = (e) => {
+    settings.aiEndpoint = e.target.value.trim();
+    store.save(false, true);
+  };
+  root.querySelector("#setAiApiKey").oninput = (e) => {
+    settings.aiApiKey = e.target.value.trim();
+    store.save(false, true);
+  };
+  root.querySelector("#setAiShowReasoning").onchange = (e) => {
+    settings.aiShowReasoning = e.target.checked;
+    store.save(false, true);
+  };
+  root.querySelector("#btnNewAgentProfile").onclick = () => {
+    ui.promptModal("Novo Perfil de Agente de IA", "Nome do Agente (usado para @menção)", "Ex: ProdutorBot", (name) => {
+      const tpl = getDefaultAgentTemplate();
+      const newProf = {
+        ...tpl,
+        id: "agent-" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4),
+        name: name.trim(),
+        groups: {}
+      };
+      settings.aiProfiles.push(newProf);
+      selectedAgentProfileId = newProf.id;
+      store.save(false, true);
+      renderAgentsTab();
+      ui.toast(`Agente "@${newProf.name}" criado!`);
+    });
+  };
+
+  // ==================== AUTO-BACKUP, REMINDERS & SYSTEM SHORTCUT HANDLERS ====================
+  root.querySelector("#btnManagePhases")?.addEventListener("click", () => {
+    if (typeof ui.openPhasesManagerModal === "function") ui.openPhasesManagerModal();
+    else ui.toast("Gerenciador de Fases do Projeto disponível na próxima atualização do shell.");
+  });
+  root.querySelector("#btnOpenShortcutsFromSettings")?.addEventListener("click", () => {
+    if (typeof ui.openShortcutsModal === "function") ui.openShortcutsModal();
+    else ui.toast("Pressione '?' para ver os atalhos de teclado.");
+  });
+  root.querySelector("#btnOpenTrashFromSettings")?.addEventListener("click", () => {
+    if (typeof ui.openTrashModal === "function") ui.openTrashModal();
+    else ui.toast("Lixeira indisponível neste contexto.");
+  });
+
+  root.querySelector("#setRemindersEnabled")?.addEventListener("change", (e) => {
+    settings.reminders.enabled = e.target.checked;
+    store.save(false, true);
+    ui.toast(e.target.checked ? "Lembretes nativos ativados." : "Lembretes nativos desativados.");
+  });
+  root.querySelector("#setSoundEnabled")?.addEventListener("change", (e) => {
+    settings.soundEnabled = e.target.checked;
+    store.save(false, true);
+    if (e.target.checked) ui.playChime?.();
+    ui.toast(e.target.checked ? "Som sutil de notificações ativado." : "Som sutil de notificações desativado.");
+  });
+  root.querySelector("#setReminderLead")?.addEventListener("change", (e) => {
+    settings.reminders.leadMinutes = Number(e.target.value) || 30;
+    store.save(false, true);
+    ui.toast(`Antecedência de lembretes: ${settings.reminders.leadMinutes} min.`);
+  });
+  root.querySelector("#btnTestReminder")?.addEventListener("click", async () => {
+    if (typeof Notification !== "undefined") {
+      if (Notification.permission === "default") {
+        try { await Notification.requestPermission(); } catch (_) {}
+      }
+      if (Notification.permission === "granted") {
+        new Notification("STAGE//OS — Teste de Lembrete", { body: "Notificações nativas estão funcionando!" });
+        ui.toast("Notificação nativa enviada!");
+        return;
+      }
+    }
+    ui.toast("Notificação de teste disparada no app!");
+  });
+
+  async function refreshAutoBackupList() {
+    const listEl = root.querySelector("#autoBackupList");
+    if (!listEl) return;
+    if (!window.electronAPI?.listAutoBackups) {
+      listEl.innerHTML = `<div style="font-size:11.5px;color:var(--muted);">Backups rotativos em disco estão disponíveis no app Desktop Electron.</div>`;
+      return;
+    }
+    try {
+      const res = await window.electronAPI.listAutoBackups();
+      const files = Array.isArray(res?.backups) ? res.backups : (Array.isArray(res) ? res : []);
+      if (!files.length) {
+        listEl.innerHTML = `<div style="font-size:11.5px;color:var(--muted);">Nenhum backup automático salvo ainda. Clique em "Backup Agora".</div>`;
+        return;
+      }
+      listEl.innerHTML = files.map(b => {
+        const fname = typeof b === "string" ? b : (b.name || b.filename || "");
+        const dateStr = b.mtime ? new Date(b.mtime).toLocaleString("pt-BR") : "";
+        const sizeStr = b.size ? `${Math.max(1, Math.round(b.size / 1024))} KB` : "";
+        return `
+          <div class="hub-row" style="padding:6px 8px;">
+            <div style="min-width:0;flex:1;">
+              <div class="mono" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(fname)}</div>
+              ${(dateStr || sizeStr) ? `<div style="font-size:10px;color:var(--muted);">${esc([dateStr, sizeStr].filter(Boolean).join(" • "))}</div>` : ""}
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" data-restore-bak="${esc(fname)}" style="padding:3px 7px;font-size:11px;">${svgIcon("undo", 12)} Restaurar</button>
+          </div>
+        `;
+      }).join("");
+      listEl.querySelectorAll("[data-restore-bak]").forEach(btn => {
+        btn.onclick = () => {
+          const fname = btn.dataset.restoreBak;
+          ui.confirmModal("Restaurar Backup?", `Substituir o banco atual pelo backup "${fname}"?`, async () => {
+            try {
+              const r = await window.electronAPI.restoreAutoBackup(fname);
+              if (r?.ok && r.content) {
+                const parsed = JSON.parse(r.content);
+                if (store.replaceState(parsed, true)) ui.toast("Backup restaurado com sucesso!");
+                else ui.toast("Conteúdo de backup inválido.");
+              } else {
+                ui.toast(r?.message || "Erro ao restaurar backup.");
+              }
+            } catch (err) {
+              ui.toast(`Erro: ${err.message}`);
+            }
+          });
+        };
+      });
+    } catch (err) {
+      listEl.innerHTML = `<div style="font-size:11.5px;color:var(--danger);">Erro ao listar backups: ${esc(err.message)}</div>`;
+    }
+  }
+  refreshAutoBackupList();
+
+  root.querySelector("#setAutoBakEnabled")?.addEventListener("change", (e) => {
+    settings.autoBackup.enabled = e.target.checked;
+    store.save(false, true);
+  });
+  root.querySelector("#setAutoBakInterval")?.addEventListener("change", (e) => {
+    settings.autoBackup.intervalMinutes = Number(e.target.value) || 30;
+    store.save(false, true);
+  });
+  root.querySelector("#setAutoBakMax")?.addEventListener("change", (e) => {
+    settings.autoBackup.maxBackups = Number(e.target.value) || 10;
+    store.save(false, true);
+  });
+  root.querySelector("#btnRefreshBackups")?.addEventListener("click", () => refreshAutoBackupList());
+  root.querySelector("#btnBackupNow")?.addEventListener("click", async () => {
+    if (!window.electronAPI?.saveAutoBackup) {
+      return ui.toast("Use 'Exportar JSON' no navegador (backup rotativo disponível no Electron).");
+    }
+    try {
+      const json = JSON.stringify(store.state, null, 2);
+      const res = await window.electronAPI.saveAutoBackup(json, Number(settings.autoBackup.maxBackups || 10));
+      if (res?.ok) {
+        settings.autoBackup.lastBackupAt = Date.now();
+        store.save(false, true);
+        const lbl = root.querySelector("#lblLastBak");
+        if (lbl) lbl.textContent = `Último: ${new Date(settings.autoBackup.lastBackupAt).toLocaleString("pt-BR")}`;
+        ui.toast("Backup local salvo!");
+        refreshAutoBackupList();
+      } else {
+        ui.toast(res?.message || "Erro ao salvar backup local.");
+      }
+    } catch (err) {
+      ui.toast(`Erro: ${err.message}`);
+    }
+  });
+
+  // ==================== ATUALIZAÇÕES & DB HANDLERS ====================
+  root.querySelector("#setAutoUpd").onchange = (e) => { settings.autoUpdate = e.target.checked; store.save(false, true); };
+  root.querySelector("#setGhOwner").onchange = (e) => {
+    settings.githubOwner = e.target.value.trim() || "DyFuchs";
+    versionsState.fetchedOnce = false;
+    store.save(false, true);
+  };
+  root.querySelector("#setGhRepo").onchange = (e) => {
+    settings.githubRepo = e.target.value.trim() || "stageOS";
+    versionsState.fetchedOnce = false;
+    store.save(false, true);
+  };
+
+  root.querySelector("#btnCheckUpd").onclick = async () => {
+    if (window.autoUpdater?.checkForUpdates) await window.autoUpdater.checkForUpdates(false);
+    else ui.toast("Serviço de atualização indisponível.");
+  };
+  root.querySelector("#btnDownloadUpd")?.addEventListener("click", () => window.autoUpdater?.downloadUpdate?.());
+  root.querySelector("#btnGoVersions")?.addEventListener("click", () => switchTab("versoes"));
+  root.querySelector("#btnInstallUpd")?.addEventListener("click", () => {
+    window.autoUpdater?.openDownloadedConfirmation?.(updaterState.version);
+  });
+
+  root.querySelector("#btnDuplicateProject")?.addEventListener("click", () => {
+    const active = store.getActiveProject();
+    if (!active) return ui.toast("Nenhum projeto ativo para duplicar.");
+    ui.openModal("Duplicar Projeto Ativo (Nova Edição)", `
+      <div class="field" style="margin-bottom:10px;">
+        <label>Nome da Nova Edição / Projeto</label>
+        <input type="text" id="dupProjName" value="${esc(`${active.name} — Nova Edição`)}" placeholder="Ex: Festival Neon 2028">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label class="hub-row" style="cursor:pointer;">
+          <span>Zerar lançamentos financeiros (manter estrutura/categorias)</span>
+          <input type="checkbox" id="dupZeroFin" checked>
+        </label>
+        <label class="hub-row" style="cursor:pointer;">
+          <span>Desmarcar tarefas concluídas (reiniciar status para A Fazer)</span>
+          <input type="checkbox" id="dupResetTasks" checked>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button type="button" class="btn btn-sm btn-ghost" id="dupCancel">Cancelar</button>
+        <button type="button" class="btn btn-sm btn-neon" id="dupConfirm">${svgIcon("duplicate", 13)} Criar Nova Edição</button>
+      </div>
+    `, (body) => {
+      body.querySelector("#dupCancel").onclick = () => ui.closeModal();
+      body.querySelector("#dupConfirm").onclick = () => {
+        const nextName = body.querySelector("#dupProjName").value.trim();
+        if (!nextName) return ui.toast("Informe o nome da nova edição.");
+        const zeroFin = body.querySelector("#dupZeroFin").checked;
+        const resetTasks = body.querySelector("#dupResetTasks").checked;
+
+        const clone = structuredClone(active);
+        clone.id = "P" + Date.now().toString(36) + Math.random().toString(36).slice(2, 4);
+        clone.name = nextName;
+        clone.trash = [];
+        clone.agentActionLog = [];
+        if (zeroFin && clone.finance) {
+          clone.finance.ledger = [];
+          if (Array.isArray(clone.finance.workbooks)) {
+            clone.finance.workbooks.forEach(wb => (wb.sheets || []).forEach(sh => { sh.rows = []; }));
+          }
+          if (Array.isArray(clone.finance.lots)) {
+            clone.finance.lots.forEach(l => { l.sold = 0; });
+          }
+        }
+        if (resetTasks && Array.isArray(clone.tasks)) {
+          const now = Date.now();
+          clone.tasks.forEach(t => {
+            t.done = false;
+            t.status = "todo";
+            t.column = "todo";
+            t.doneAt = null;
+            t.timeSpentSec = 0;
+            t.columnHistory = [{ col: "todo", at: now }];
+            (t.subtasks || []).forEach(s => { s.done = false; });
+          });
+        }
+        store.state.projects.unshift(clone);
+        store.state.activeProjectId = clone.id;
+        store.save(true);
+        ui.closeModal();
+        ui.toast(`Projeto "${nextName}" duplicado e ativado!`);
+      };
+    });
+  });
+
+  root.querySelector("#btnLoadDemo").onclick = () => { store.loadDemoPack(); ui.toast("Pacote de Demonstração carregado!"); };
+  root.querySelector("#btnExportDb").onclick = async () => {
+    const json = JSON.stringify(store.state, null, 2);
+    if (window.electronAPI?.exportDB) {
+      const res = await window.electronAPI.exportDB(json);
+      if (res.ok) ui.toast("Backup salvo!");
+    } else {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      a.download = "stageos_backup.json";
+      a.click();
+    }
+  };
+  root.querySelector("#btnImportDb").onclick = async () => {
+    const applyImport = (rawText) => {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (store.replaceState(parsed, true)) ui.toast("Banco de dados importado!");
+        else ui.toast("Arquivo JSON inválido para o STAGE//OS.");
+      } catch (err) {
+        ui.toast(`Erro ao ler JSON: ${err.message}`);
+      }
+    };
+    if (window.electronAPI?.importDB) {
+      const res = await window.electronAPI.importDB();
+      if (res.ok && res.content) applyImport(res.content);
+    } else {
+      const inp = document.createElement("input");
+      inp.type = "file";
+      inp.accept = ".json";
+      inp.onchange = () => {
+        if (!inp.files?.[0]) return;
+        const r = new FileReader();
+        r.onload = () => applyImport(r.result);
+        r.readAsText(inp.files[0]);
+      };
+      inp.click();
+    }
+  };
+  root.querySelector("#btnResetDb").onclick = () => {
+    ui.confirmModal("Zerar Aplicativo?", "Todos os projetos locais serão removidos e o app ficará zerado.", () => {
+      store.resetAll();
+      ui.toast("Aplicativo zerado!");
+    });
+  };
+
+  // ==================== DIAGNÓSTICO & SAÚDE DO SISTEMA ====================
+  const renderSystemDiagnostics = (apiStatusText = "Não verificado") => {
+    const body = root.querySelector("#systemDiagBody");
+    if (!body) return;
+    let lsBytes = 0;
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        lsBytes += (k?.length || 0) + (localStorage.getItem(k)?.length || 0);
+      }
+      lsBytes *= 2; // UTF-16 approx
+    } catch (_) {}
+    const lsKb = (lsBytes / 1024).toFixed(1);
+    const lsPct = Math.min(100, Math.round((lsBytes / (5 * 1024 * 1024)) * 100));
+
+    const projects = store.state.projects || [];
+    const totalTasks = projects.reduce((s, p) => s + (p.tasks?.length || 0), 0);
+    const totalCrm = projects.reduce((s, p) => s + (p.crm?.length || 0), 0);
+    const totalFin = projects.reduce((s, p) => s + (p.finance?.ledger?.length || 0), 0);
+    const totalTrash = projects.reduce((s, p) => s + (p.trash?.length || 0), 0);
+    const totalNotifs = (store.state.notifications || []).length;
+    const readNotifs = (store.state.notifications || []).filter(n => n.read).length;
+    const agentApiUrl = appInfo?.agentApiUrl || "http://127.0.0.1:4789";
+
+    body.innerHTML = `
+      <div class="kpi-grid" style="margin-bottom:10px;">
+        <div class="kpi"><div class="kpi-label">LocalStorage</div><div class="kpi-val">${esc(lsKb)} KB</div><div class="kpi-sub">${lsPct}% de ~5 MB</div></div>
+        <div class="kpi"><div class="kpi-label">Projetos / Tarefas</div><div class="kpi-val">${projects.length} / ${totalTasks}</div><div class="kpi-sub">${totalCrm} CRM • ${totalFin} Fin.</div></div>
+        <div class="kpi"><div class="kpi-label">Lixeira / Notificações</div><div class="kpi-val">${totalTrash} / ${totalNotifs}</div><div class="kpi-sub">${readNotifs} notificação(ões) lida(s)</div></div>
+        <div class="kpi"><div class="kpi-label">Agent HTTP API</div><div class="kpi-val" style="font-size:14px;">${esc(apiStatusText)}</div><div class="kpi-sub mono">${esc(agentApiUrl)}</div></div>
+      </div>
+    `;
+  };
+  renderSystemDiagnostics();
+
+  root.querySelector("#btnPingAgentApi")?.addEventListener("click", async () => {
+    const url = appInfo?.agentApiUrl || "http://127.0.0.1:4789";
+    renderSystemDiagnostics("Verificando...");
+    try {
+      const r = await fetch(`${url}/health`, { method: "GET" });
+      renderSystemDiagnostics(r.ok ? "Online (200 OK)" : `HTTP ${r.status}`);
+    } catch (_) {
+      renderSystemDiagnostics("Offline / Local");
+    }
+  });
+
+  root.querySelector("#btnCleanNotifAndTrash")?.addEventListener("click", () => {
+    ui.confirmModal("Limpar Lidas & Esvaziar Lixeira?", "Remover todas as notificações já lidas e esvaziar permanentemente a Lixeira dos projetos?", () => {
+      store.state.notifications = (store.state.notifications || []).filter(n => !n.read);
+      (store.state.projects || []).forEach(p => { p.trash = []; });
+      store.purgeTrash?.();
+      store.save(true);
+      renderSystemDiagnostics();
+      ui.toast("Notificações lidas limpas e Lixeira esvaziada!");
+    });
+  });
+}

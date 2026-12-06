@@ -1,0 +1,312 @@
+{
+  "phase": "Scale",
+  "status": "planning",
+  "parent_phase": "Launch",
+  "duration_sprints": 8,
+  "assignee": "fundadora_diretora",
+  "objectives": [
+    "Contratar e onboarding SDR júnior",
+    "Deployar automações avançadas n8n",
+    "Validar 2+ novos nichos além de clínicas/mecânicas/imobiliárias",
+    "Formalizar parcerias estratégicas",
+    "Atingir receita recorrente ≥ R$10k/mês",
+    "Documentar processos escaláveis"
+  ],
+  "acceptance_criteria": {
+    "sdr_junior": {
+      "status": "pending",
+      "details": "Contratar SDR júnior (R$ 2.500-3.000/mês + comissão R$ 100/reunião qualificada)",
+      "cadencia": "8-12 dias úteis, 3-5 ligações/dia + WhatsApp, 2 chamadas por toque",
+      "onboarding_sprints": 2,
+      "tools": ["ferramenta_prospeccao_proprietaria", "Notion CRM", "scripts_validados", "wa.me links"],
+      "metrics": ["leads_dia", "taxa_resposta_whatsapp", "reunioes_agendadas", "taxa_fechamento"]
+    },
+    "automacoes_n8n": {
+      "status": "pending",
+      "workflows": [
+        "Onboarding cliente automatizado (setup ferramenta + ICP + scripts + Notion workspace)",
+        "Extração agendada diária Google Maps por nicho/cidade",
+        "Outreach WhatsApp em lote com rate limiting + opt-out + rotação",
+        "Qualificação leads via IA (classificação SQL/MQL) + roteamento para SDR",
+        "Follow-up inteligente: reengajamento leads frios, reagendamento no-shows",
+        "Relatórios semanais automáticos para clientes + dashboard executivo Fundadora",
+        "Alertas compliance: LGPD opt-out, CFM/CFO publicidade, Meta template status"
+      ],
+      "deploy_target": "Mês 2-3 (pós-Launch, 2 primeiros clientes)"
+    },
+    "novos_nichos": {
+      "status": "pending",
+      "validados": [],
+      "candidatos": [
+        {
+          "nicho": "Estéticas / Clínicas de estética",
+          "tam_sam": "Alto (CNAE 9602-5), ticket R$ 2-5k, mesma regulamentação CFM/CFO",
+          "validacao": "Testar extração Maps + outreach 50 leads → medir taxa resposta"
+        },
+        {
+          "nicho": "Consultórios fisioterapia / nutrição",
+          "tam_sam": "Médio, ticket R$ 1.5-3k, menos restritivo que médico/odontológico",
+          "validacao": "Pilot 30 leads → medir conversão"
+        },
+        {
+          "nicho": "Escritórios contabilidade / advocacia (B2B puro)",
+          "tam_sam": "Alto, ticket R$ 2-4k, zero restrição CFM/CFO, LGPD legítimo interesse direto",
+          "validacao": "Pilot 50 leads → medir CAC e LTV"
+        },
+        {
+          "nicho": "Fornecedores industriais / manutenção (B2B)",
+          "tam_sam": "Alto, ticket R$ 3-8k, ciclo venda maior, menos concorrência",
+          "validacao": "Pilot 30 leads → medir tempo fechamento"
+        }
+      ],
+      "criteria_validacao": "Mínimo 15% taxa resposta WhatsApp + 5% taxa agendamento + CAC < R$ 500"
+    },
+    "parcerias_estrategicas": {
+      "status": "pending",
+      "candidatas": [
+        {
+          "parceiro": "Leadjet / Lista dados CNPJ",
+          "tipo": "Data provider",
+          "modelo": "Comprar listas baratas (R$ 97) + outreach próprio → revenda valor agregado",
+          "status": "Conversa inicial"
+        },
+        {
+          "parceiro": "Alyvin Leads / Speedio",
+          "tipo": "Data enrichment",
+          "modelo": "Enriquecer leads extraídos com dados completos (sócios, faturamento, tech stack)",
+          "status": "Avaliar API"
+        },
+        {
+          "parceiro": "Agências tráfego pago (Graecus, Sonar, AD PRO)",
+          "tipo": "Channel partner",
+          "modelo": "Eles fazem tráfego → leads inbound → nós fazemos prospecção ativa + SDR → split revenue",
+          "status": "Prospecção ativa"
+        },
+        {
+          "parceiro": "Consultorias gestão clínicas / franquias odontologia",
+          "tipo": "Strategic referral",
+          "modelo": "Indicação mútua: eles indicam prospecção, nós indicamos gestão/tráfego → R$ 500/cliente fechado",
+          "status": "Mapeamento"
+        },
+        {
+          "parceiro": "Software houses / Dev shops (n8n, automações)",
+          "tipo": "Tech partner",
+          "modelo": "Nós damos leads prospecção B2B, eles desenvolvem integrações customizadas clientes → co-marketing",
+          "status": "Ideação"
+        }
+      ]
+    },
+    "receita_recorrente": {
+      "target_monthly_brl": 10000,
+      "pricing_model": {
+        "setup": 1000,
+        "mensalidade": 1500,
+        "performance_por_reuniao": 100,
+        "cap_performance_mensal": 1000,
+        "contrato_minimo_meses": 6
+      },
+      "clientes_necessarios": {
+        "cenario_conservador": "5 clientes x R$ 1.500 = R$ 7.500 + performance → ~R$ 10k",
+        "cenario_realista": "4 clientes x R$ 2.000 = R$ 8.000 + performance → ~R$ 10k",
+        "cenario_otimista": "3 clientes x R$ 3.000 = R$ 9.000 + performance → ~R$ 10k"
+      },
+      "projecao_meses": {
+        "mes_1_launch": "0-1 clientes (dogfood + validação)",
+        "mes_2": "2-3 clientes (SDR júnior inicia)",
+        "mes_3": "4-5 clientes (automações n8n ativas)",
+        "mes_4": "6-8 clientes (parcerias + 2º nicho)",
+        "mes_6": "10+ clientes (R$ 15k-25k/mês)"
+      }
+    },
+    "processos_escalaveis": {
+      "status": "pending",
+      "sops_documentar": [
+        {
+          "nome": "SOP Extração Google Maps",
+          "descricao": "Playwright headless: configuração por nicho/cidade, rate limiting, tratamento erros, validação dados, export Notion/Excel",
+          "owner": "especialista_dev_engineer",
+          "versao": "1.0 (Foundation)"
+        },
+        {
+          "nome": "SOP Outreach WhatsApp wa.me",
+          "descricao": "Cadência 8-12 dias, scripts A/B testados, opt-out automático, rate limiting 1 msg/dia/contato, horário comercial, logs auditoria",
+          "owner": "especialista_atendimento_ia",
+          "versao": "1.0 (Build)"
+        },
+        {
+          "nome": "SOP Qualificação Leads (SDR)",
+          "descricao": "Critérios SQL/MQL, perguntas diagnóstico, budget confirmation, authority mapping, timeline, next steps agendados",
+          "owner": "especialista_fechamento_vendas",
+          "versao": "1.0 (Build)"
+        },
+        {
+          "nome": "SOP Onboarding Cliente",
+          "descricao": "Kickoff call, ICP alignment, configuração ferramenta (nichos/cidades), scripts personalizados, Notion workspace criado, expectativas alinhadas, SLA definido",
+          "owner": "especialista_customer_success",
+          "versao": "1.0 (Launch)"
+        },
+        {
+          "nome": "SOP Compliance LGPD/CFM/CFO",
+          "descricao": "Checklist mensal: opt-out logs, retenção 2 anos, DPO registro, CFM/CFO publicidade, Meta templates aprovados, incident response",
+          "owner": "especialista_legal_compliance",
+          "versao": "1.0 (Harden)"
+        },
+        {
+          "nome": "SOP Automação n8n Deploy/Monitor",
+          "descricao": "CI/CD workflows, health checks, alertas falha, rollback, versionamento, documentação técnica, runbooks",
+          "owner": "especialista_claudinho",
+          "versao": "1.0 (Scale)"
+        },
+        {
+          "nome": "SOP Expansão Nicho",
+          "descricao": "Pesquisa TAM/SAM/SOM, validação piloto 30-50 leads, compliance check, ICP definition, scripts adaptados, pricing test, go/no-go",
+          "owner": "pesquisador_mercado",
+          "versao": "1.0 (Scale)"
+        },
+        {
+          "nome": "SOP Gestão Parcerias",
+          "descricao": "Acordo formal (MOU), revenue share, SLA entrega, comunicação semanal, joint marketing, review trimestral, cláusula saída",
+          "owner": "especialista_growth_marketing",
+          "versao": "1.0 (Scale)"
+        }
+      ]
+    }
+  },
+  "team_scale": {
+    "novos_roles_necessarios": [
+      {
+        "role": "SDR Júnior",
+        "count": 1,
+        "custo_mensal_brl": 3500,
+        "modelo": "CLT ou PJ, 1.5h/dia founder acompanha primeiro mês",
+        "inicio_previsto": "Mês 2 (pós-2 clientes)"
+      },
+      {
+        "role": "Especialista Automações n8n (pode ser claudinho)",
+        "count": 0,
+        "observacao": "Claudinho já cobre; se volume > 10 clientes, contratar dedicado"
+      }
+    ],
+    "roles_existentes_escalando": [
+      "fundadora_diretora (gestão + estratégia + approvals)",
+      "pesquisador_mercado (novos nichos + inteligência contínua)",
+      "especialista_atendimento_ia (scripts + cadência + IA qualificação)",
+      "especialista_fechamento_vendas (pitch + objections + contratos)",
+      "especialista_growth_marketing (parcerias + inbound + SEO/Ads)",
+      "especialista_customer_success (onboarding + health + upsell + renewal)",
+      "especialista_dev_engineer (ferramenta core + features + manutenção)",
+      "auditor_qualidade (code review + security + compliance + release gates)",
+      "publicador_operacoes (deploy + docs + métricas + incident response)",
+      "especialista_legal_compliance (LGPD + contratos + conselhos + Meta)",
+      "especialista_data_analytics (dashboards + forecast + cohort + anomalias)",
+      "especialista_claudinho (arquitetura + n8n + DevOps + sub-agentes)"
+    ]
+  },
+  "riscos_mitigacao_scale": [
+    {
+      "risco": "SDR júnior não performa / turnover",
+      "probabilidade": "Média",
+      "impacto": "Alto",
+      "mitigacao": "Founder executa 1.5h/dia primeiro mês; cadência densa (8-12 dias); scripts validados; comissão atrativa; pipeline próprio garante leads"
+    },
+    {
+      "risco": "WhatsApp bloqueia wa.me em massa",
+      "probabilidade": "Baixa",
+      "impacto": "Crítico",
+      "mitigacao": "Rate limiting estrito (1 msg/dia/contato); rotação IPs (VPN/proxy); opt-out imediato; horário comercial; monitoramento delivery; fallback email/LinkedIn"
+    },
+    {
+      "risco": "Google Maps muda estrutura / anti-bot",
+      "probabilidade": "Média",
+      "impacto": "Alto",
+      "mitigacao": "Playwright stealth + user-agent rotation + delays humanos + monitoramento contínuo; fallback Selenium; cache seletivo; alerta dev"
+    },
+    {
+      "risco": "Fundadora bottleneck (todas aprovações)",
+      "probabilidade": "Alta",
+      "impacto": "Médio",
+      "mitigacao": "Delegação progressiva: SDR júnior Mês 2; especialistas autônomos com authority clara; HITL gates só em estratégia/publicar/gastar; weekly review fixa"
+    },
+    {
+      "risco": "Compliance LGPD/CFM/CFO muda",
+      "probabilidade": "Baixa",
+      "impacto": "Crítico",
+      "mitigacao": "Especialista legal monitora mensal; compliance-by-design na ferramenta; auditoria trimestral; contratos com cláusula adaptação"
+    },
+    {
+      "risco": "Parcerias não convertem / dependência",
+      "probabilidade": "Média",
+      "impacto": "Médio",
+      "mitigacao": "Múltiplas parcerias paralelas; outbound próprio sempre prioritário (dogfooding); MOUs com cláusulas saída; não depender de single channel"
+    }
+  ],
+  "kpis_scale": {
+    "north_star": "Reuniões Qualificadas Agendadas / Mês — Meta: 50/mês até Mês 6",
+    "leading": [
+      { "metrica": "Leads extraídos/dia (própria ferramenta)", "target": "200+", "frequencia": "Diária", "owner": "especialista_dev_engineer" },
+      { "metrica": "Taxa resposta WhatsApp (B2B)", "target": ">20%", "frequencia": "Semanal", "owner": "especialista_atendimento_ia" },
+      { "metrica": "SQLs gerados/semana", "target": "15+", "frequencia": "Semanal", "owner": "especialista_fechamento_vendas" },
+      { "metrica": "CAC (outbound próprio)", "target": "<R$ 400", "frequencia": "Mensal", "owner": "especialista_data_analytics" },
+      { "metrica": "Tempo setup novo cliente", "target": "<3 dias", "frequencia": "Por cliente", "owner": "especialista_customer_success" },
+      { "metrica": "Churn mensal", "target": "<5%", "frequencia": "Mensal", "owner": "especialista_customer_success" },
+      { "metrica": "Expansion revenue (upsell/crossell)", "target": ">20% MRR", "frequencia": "Trimestral", "owner": "especialista_customer_success" }
+    ],
+    "lagging": [
+      { "metrica": "MRR (Monthly Recurring Revenue)", "target": "≥R$ 10k Mês 3, ≥R$ 25k Mês 6", "frequencia": "Mensal" },
+      { "metrica": "LTV/CAC ratio", "target": ">3x", "frequencia": "Trimestral" },
+      { "metrica": "Payback period", "target": "<3 meses", "frequencia": "Trimestral" },
+      { "metrica": "Net Revenue Retention", "target": ">110%", "frequencia": "Trimestral" }
+    ]
+  },
+  "dependencies": {
+    "pre_requisitos": [
+      "Launch phase concluído (MVP em produção, 1-2 clientes onboarding)",
+      "Ferramenta core estável (extração + WhatsApp + Notion + relatórios)",
+      "Compliance checklist LGPD/CFM/CFO aprovado",
+      "SOPs core documentadas (Extração, Outreach, Qualificação, Onboarding)",
+      "Cost estimate validado (breakeven = 1 cliente com OmniRoute)",
+      "Notion workspaces operacionais (5 databases sincronizadas)"
+    ],
+    "bloqueadores_atuais": [
+      "Foundation phase em andamento (infra, repos, CI/CD, ferramenta core)",
+      "Build phase aguarda Foundation (MVP end-to-end)",
+      "Harden phase aguarda Build (testes, security, LGPD, performance)",
+      "Launch phase aguarda Harden (deploy prod, onboarding dogfood)"
+    ]
+  },
+  "timeline_sprints": {
+    "sprint_1_2": "Preparação: Job description SDR, budget aprovado, automações n8n design, nichos piloto definidos",
+    "sprint_3_4": "Execução: Contratar SDR, onboarding 2 semanas, deploy n8n onboarding + extração agendada, pilot 2 nichos (30 leads cada)",
+    "sprint_5_6": "Validação: Medir métricas nichos, go/no-go expansão, formalizar 1-2 parcerias, otimizar cadência SDR",
+    "sprint_7_8": "Escala: 2º nicho ativo, parcerias gerando leads, receita ≥R$10k/mês, SOPs Scale documentadas, retrospectiva"
+  },
+  "budget_estimate_brl": {
+    "sdr_junior": 3500,
+    "ferramentas_n8n_cloud": 0,
+    "vpns_proxies_rotacao": 200,
+    "parcerias_commission": 1000,
+    "marketing_parcerias": 500,
+    "contingencia_15%": 780,
+    "total_mensal_estimado": 5980
+  },
+  "gate_criteria_next_phase": {
+    "phase": "Operate / Optimize",
+    "criteria": [
+      "MRR ≥ R$ 25k/mês sustentado 3 meses",
+      "Equipe 15+ pessoas (SDRs + especialistas)",
+      "3+ nichos validados e ativos",
+      "Parceiros channel gerando ≥30% leads",
+      "Processos 100% documentados e auditados",
+      "Fundadora < 10h/semana operacional (gestão estratégica apenas)"
+    ]
+  },
+  "generated_at": "2026-12-05",
+  "generated_by": "fundadora_diretora",
+  "source_documents": [
+    "discovery.yml",
+    "market-research.md",
+    "team-design.yml",
+    "strategic-plan.md"
+  ],
+  "version": "1.0"
+}

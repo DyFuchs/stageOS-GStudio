@@ -1,0 +1,322 @@
+org_chart:
+  - role: "fundadora_diretora"
+    title: "Fundadora & Diretora Estratégica"
+    assignee: "default"
+    description: "Visão, estratégia, OKRs, governança, decisões de alto risco, gestão financeira, contratação"
+    skills:
+      - "virtual-agency-orchestrator"
+      - "agency-kanban-orchestrator"
+      - "agency-team-designer"
+      - "agency-market-research"
+      - "agency-cost-estimator"
+      - "agency-notion-sync"
+      - "strategic-planning-okrs"
+      - "weekly-review-planning"
+    tier: 1
+    recurring: true
+
+  - role: "pesquisador_mercado"
+    title: "Pesquisador de Mercado & Inteligência"
+    assignee: "researcher"
+    description: "Dimensionamento TAM/SAM/SOM, concorrentes, keywords, pricing, validação demanda, barreiras regulatórias"
+    skills:
+      - "agency-market-research"
+      - "arxiv"
+      - "blogwatcher"
+      - "grounded-citations"
+      - "competitor-news-monitor"
+      - "web-spa-extraction"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_atendimento_ia"
+    title: "Especialista Atendimento & Qualificação IA"
+    assignee: "specialist-atendimento-ia"
+    description: "Scripts WhatsApp, cadência SDR, qualificação leads, templates Meta, automação n8n, human-in-loop gates"
+    skills:
+      - "n8n-workflow-builder"
+      - "whatsapp-business-automation"
+      - "email-inbox-triage"
+      - "himalaya"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_fechamento_vendas"
+    title: "Especialista Fechamento & Sales Closer"
+    assignee: "specialist-sales-closer"
+    description: "Pitch deck, objections handling, proposal templates, contrato, onboarding cliente, pricing negotiation"
+    skills:
+      - "afrexai-sales-funnel-engine"
+      - "sw-copywriting"
+      - "docx"
+      - "notion"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_growth_marketing"
+    title: "Especialista Growth Marketing & Aquisição"
+    assignee: "specialist-growth-marketing"
+    description: "SEO técnico, content marketing, Google Ads/LinkedIn Ads, lead magnets, funis inbound, analytics, CRO"
+    skills:
+      - "nav-mkt"
+      - "meta-ads-navigation"
+      - "traffic-management-reporting"
+      - "blogwatcher"
+      - "web-spa-extraction"
+      - "xlsx"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_customer_success"
+    title: "Especialista Customer Success & Retenção"
+    assignee: "specialist-customer-success"
+    description: "Onboarding, health scores, QBRs, upsell/crossell, churn prevention, NPS, expansão conta"
+    skills:
+      - "notion"
+      - "airtable"
+      - "email-inbox-triage"
+      - "himalaya"
+      - "weekly-review-planning"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_dev_engineer"
+    title: "Especialista Dev & Engenharia da Ferramenta"
+    assignee: "specialist-dev-engineer"
+    description: "Playwright extraction, CustomTkinter desktop app, Notion API sync, WhatsApp wa.me automation, CI/CD, testes"
+    skills:
+      - "playwright-sequential"
+      - "playwright-shotgun"
+      - "web-spa-extraction"
+      - "blocked-page-recovery"
+      - "test-driven-development"
+      - "systematic-debugging"
+      - "github-pr-workflow"
+      - "github-code-review"
+    tier: 1
+    recurring: true
+
+  - role: "auditor_qualidade"
+    title: "Auditor de Qualidade & Compliance"
+    assignee: "auditor"
+    description: "Code review, security audit, LGPD compliance, CFM/CFO/CRECI adherence, test coverage, release gates"
+    skills:
+      - "github-code-review"
+      - "requesting-code-review"
+      - "security-audit"
+      - "api-auth-debugging"
+      - "test-driven-development"
+      - "sdlc-review"
+    tier: 1
+    recurring: true
+
+  - role: "publicador_operacoes"
+    title: "Publicador & Operações de Entrega"
+    assignee: "publisher"
+    description: "Deploy produção, release notes, changelog, documentação usuário, métricas entrega, incident response"
+    skills:
+      - "github-repo-management"
+      - "github-pr-workflow"
+      - "notion"
+      - "docx"
+      - "powerpoint"
+      - "sdlc-review"
+    tier: 1
+    recurring: true
+
+  - role: "especialista_legal_compliance"
+    title: "Especialista Legal & Compliance"
+    assignee: "specialist-legal-compliance"
+    description: "LGPD, contratos, termos de uso, políticas privacidade, conselhos profissionais (CFM/CFO/CRECI), Meta policies"
+    skills:
+      - "grounded-citations"
+      - "ocr-and-documents"
+      - "pdf"
+      - "docx"
+    tier: 2
+    recurring: true
+
+  - role: "especialista_data_analytics"
+    title: "Especialista Data Analytics & BI"
+    assignee: "specialist-data-analytics"
+    description: "Dashboards, métricas funil, cohort analysis, forecasting, SQL/Excel/Notion, relatórios executivos"
+    skills:
+      - "xlsx"
+      - "notion"
+      - "airtable"
+      - "event-financial-planning"
+    tier: 2
+    recurring: true
+
+  - role: "especialista_claudinho"
+    title: "Especialista Orquestração Full-Stack (Claudinho)"
+    assignee: "specialist-caludinho"
+    description: "Arquitetura, segurança, DevOps, sub-agentes, Kanban complexo, n8n, WhatsApp API, code review, TDD"
+    skills:
+      - "claudinho"
+      - "github-code-review"
+      - "test-driven-development"
+      - "systematic-debugging"
+      - "github-pr-workflow"
+      - "api-auth-debugging"
+      - "security-audit"
+      - "devops-platform-engineer"
+      - "autonomous-ai-agents"
+      - "n8n-workflow-builder"
+      - "whatsapp-business-automation"
+    tier: 1
+    recurring: true
+
+handoff_protocols:
+  - from: "fundadora_diretora"
+    to: "pesquisador_mercado"
+    trigger: "nova_ideia_ou_pivot"
+    deliverable: "market-research.md + briefing_validado"
+    sla_dias: 3
+
+  - from: "fundadora_diretora"
+    to: "especialista_dev_engineer"
+    trigger: "briefing_aprovado"
+    deliverable: "tech-spec.md + arquitetura_decisoes + AGENTS.md"
+    sla_dias: 5
+
+  - from: "pesquisador_mercado"
+    to: "especialista_growth_marketing"
+    trigger: "market_research_concluido"
+    deliverable: "keywords_priorizadas + canais_aquisicao + positioning"
+    sla_dias: 2
+
+  - from: "pesquisador_mercado"
+    to: "especialista_legal_compliance"
+    trigger: "market_research_concluido"
+    deliverable: "riscos_regulatorios + compliance_checklist"
+    sla_dias: 2
+
+  - from: "especialista_dev_engineer"
+    to: "auditor_qualidade"
+    trigger: "feature_completa_pr"
+    deliverable: "PR + testes + coverage_report"
+    sla_dias: 1
+
+  - from: "auditor_qualidade"
+    to: "publicador_operacoes"
+    trigger: "aprovado_qa"
+    deliverable: "release_candidate + release_notes + changelog"
+    sla_dias: 1
+
+  - from: "especialista_atendimento_ia"
+    to: "especialista_fechamento_vendas"
+    trigger: "lead_qualificado_sql"
+    deliverable: "lead_enriquecido + dor_identificada + budget_confirmado"
+    sla_dias: 1
+
+  - from: "especialista_fechamento_vendas"
+    to: "especialista_customer_success"
+    trigger: "contrato_assinado"
+    deliverable: "onboarding_packet + kickoff_agendado + expectativas_alinhadas"
+    sla_dias: 2
+
+  - from: "especialista_growth_marketing"
+    to: "especialista_atendimento_ia"
+    trigger: "lead_inbound_mql"
+    deliverable: "lead_captado + fonte + contexto_interesse"
+    sla_dias: 0.5
+
+  - from: "especialista_customer_success"
+    to: "fundadora_diretora"
+    trigger: "qbr_ou_renovacao"
+    deliverable: "health_score + uso_produto + expansion_opportunities + churn_risk"
+    sla_dias: 5
+
+  - from: "especialista_data_analytics"
+    to: "fundadora_diretora"
+    trigger: "mensal"
+    deliverable: "dashboard_executivo + kpis_funil + forecast_receita + anomalias"
+    sla_dias: 2
+
+  - from: "especialista_legal_compliance"
+    to: "fundadora_diretora"
+    trigger: "mudanca_regulatoria_ou_novo_contrato"
+    deliverable: "parecer_legal + acoes_requeridas + risco"
+    sla_dias: 3
+
+  - from: "especialista_claudinho"
+    to: "especialista_dev_engineer"
+    trigger: "arch_decision_ou_complex_task"
+    deliverable: "arch_decision_record + implementation_plan + sub_agent_tasks"
+    sla_dias: 2
+
+  - from: "especialista_claudinho"
+    to: "auditor_qualidade"
+    trigger: "security_review_ou_release_gate"
+    deliverable: "security_findings + remediation_plan + go_no_go"
+    sla_dias: 1
+
+project_phases:
+  - name: "Discovery"
+    description: "Validação problema, ICP, market research, tech spike"
+    assignee: "pesquisador_mercado"
+    skills: ["agency-market-research", "arxiv", "blogwatcher", "grounded-citations", "web-spa-extraction"]
+    duration_sprints: 2
+    dependencies: []
+
+  - name: "Strategy"
+    description: "Posicionamento, pricing, go-to-market, OKRs, team design"
+    assignee: "fundadora_diretora"
+    skills: ["virtual-agency-orchestrator", "agency-team-designer", "agency-kanban-orchestrator", "strategic-planning-okrs", "agency-cost-estimator"]
+    duration_sprints: 1
+    dependencies: ["Discovery"]
+
+  - name: "Foundation"
+    description: "Setup infra, repos, CI/CD, ferramenta core (Playwright + CustomTkinter), Notion workspaces"
+    assignee: "especialista_dev_engineer"
+    skills: ["playwright-sequential", "github-repo-management", "github-pr-workflow", "test-driven-development", "systematic-debugging"]
+    duration_sprints: 3
+    dependencies: ["Strategy"]
+
+  - name: "Build"
+    description: "MVP funcional: extração Maps → WhatsApp wa.me → Notion CRM → relatórios"
+    assignee: "especialista_dev_engineer"
+    skills: ["playwright-sequential", "playwright-shotgun", "web-spa-extraction", "blocked-page-recovery", "n8n-workflow-builder", "whatsapp-business-automation"]
+    duration_sprints: 4
+    dependencies: ["Foundation"]
+
+  - name: "Harden"
+    description: "Testes, security audit, LGPD compliance, performance, docs, bug bash"
+    assignee: "auditor_qualidade"
+    skills: ["github-code-review", "requesting-code-review", "security-audit", "api-auth-debugging", "test-driven-development", "sdlc-review"]
+    duration_sprints: 2
+    dependencies: ["Build"]
+
+  - name: "Launch"
+    description: "Deploy produção, onboarding primeiros clientes (dogfood), métricas, iteração"
+    assignee: "publicador_operacoes"
+    skills: ["github-repo-management", "github-pr-workflow", "notion", "docx", "sdlc-review", "weekly-review-planning"]
+    duration_sprints: 1
+    dependencies: ["Harden"]
+
+  - name: "Scale"
+    description: "Contratação SDR júnior, automações avançadas, novos nichos, parcerias"
+    assignee: "fundadora_diretora"
+    skills: ["virtual-agency-orchestrator", "agency-team-designer", "agency-cost-estimator", "agency-notion-sync"]
+    duration_sprints: 8
+    dependencies: ["Launch"]
+
+labels:
+  - "recurring"
+  - "project"
+  - "gated"
+  - "tier1"
+  - "tier2"
+  - "blocked-external"
+  - "discovery"
+  - "strategy"
+  - "foundation"
+  - "build"
+  - "harden"
+  - "launch"
+  - "scale"
+  - "compliance"
+  - "security"
+
+workspace_root: "H:/_______HERMES/hermes-desktop-docker/config/users/Dy_Fuchs/Projetos/STAGE-OS/stageos-electron-v1.4/stageos-electron-v1.4"
