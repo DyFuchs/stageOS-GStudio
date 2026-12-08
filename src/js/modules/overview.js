@@ -6,6 +6,7 @@
 import { store } from "../store.js";
 import { esc, fmtBRL, parseLocalDate } from "../utils/helpers.js";
 import { svgIcon } from "../utils/icons.js";
+import { moduleLifecycle } from "../utils/lifecycle.js";
 import {
   getVisibleCards,
   createCardElement,
@@ -14,14 +15,11 @@ import {
   resetOverviewLayout
 } from "./overview-cards.js";
 
-let shortcutBound = false;
 let lastRoot = null;
 let lastUi = null;
 
-function bindOverviewShortcutOnce() {
-  if (shortcutBound) return;
-  shortcutBound = true;
-  document.addEventListener("keydown", (e) => {
+function bindOverviewShortcut() {
+  moduleLifecycle.on(document, "keydown", (e) => {
     if (store.state.activeModule !== "overview") return;
     if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
       e.preventDefault();
@@ -33,7 +31,7 @@ function bindOverviewShortcutOnce() {
 export function renderOverview(root, ui) {
   lastRoot = root;
   lastUi = ui;
-  bindOverviewShortcutOnce();
+  bindOverviewShortcut();
 
   const proj = store.getActiveProject();
   if (!proj) return;
@@ -216,7 +214,8 @@ export function renderOverview(root, ui) {
       document.removeEventListener("keydown", onEsc);
     };
     const onEsc = (ev) => { if (ev.key === "Escape") close(); };
-    document.addEventListener("keydown", onEsc);
+    moduleLifecycle.on(document, "keydown", onEsc);
+    moduleLifecycle.addCleanup(() => { if (ov.isConnected) ov.remove(); });
     ov.querySelector("#epClose").onclick = close;
     ov.querySelector("#epExportPdf").onclick = exportOverviewPdf;
   };

@@ -7,17 +7,21 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px 12px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.025);
 }
 
 .overview-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--card-gap);
-  align-items: start;
-  padding-bottom: 96px;
+  align-items: stretch;
+  padding-bottom: 40px;
 }
 .overview-grid.cols-1 { grid-template-columns: 1fr; }
 .overview-grid.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -136,6 +140,7 @@
   flex: 1;
   overflow-y: auto;
   min-height: 110px;
+  max-height: 310px;
 }
 
 .overview-card-resize {
@@ -186,6 +191,7 @@
   font-family: var(--font-mono);
   font-size: 15.5px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .overview-card .ov-row {

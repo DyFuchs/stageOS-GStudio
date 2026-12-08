@@ -1,0 +1,530 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated STAGE//OS user account profile, private contact metadata, and workspace preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the account owner (immutable).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in the STAGE//OS workspace.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address of the user (PII, restricted to owner).",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "format": "uri",
+          "description": "Optional profile avatar URL from Google Auth.",
+          "maxLength": 2048
+        },
+        "color": {
+          "type": "string",
+          "description": "Hex accent color used for collaboration badges.",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^#[0-9a-fA-F]{3,8}$"
+        },
+        "activeProjectId": {
+          "type": "string",
+          "description": "Currently selected project ID or empty string when none is selected.",
+          "maxLength": 128
+        },
+        "settings": {
+          "type": "object",
+          "description": "Compact user workspace preferences (theme, preset, font size, density, layout)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the user profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "color",
+        "activeProjectId",
+        "settings",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "A STAGE//OS event production workspace owned by a single authenticated user, storing native module maps and lists.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique project identifier matching the document ID (immutable).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user (immutable).",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable event or production name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "description": "Production template or category label.",
+          "maxLength": 80
+        },
+        "date": {
+          "type": "string",
+          "description": "Target event date (ISO YYYY-MM-DD or empty string).",
+          "maxLength": 40
+        },
+        "location": {
+          "type": "string",
+          "description": "Event venue or city.",
+          "maxLength": 160
+        },
+        "rev": {
+          "type": "number",
+          "description": "Monotonic non-negative revision counter."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Firestore map containing project modules (tasks, finance, crm, calendar, notes, files, tags, team, phases, kanban)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was created (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the project was last saved."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "type",
+        "date",
+        "location",
+        "rev",
+        "payload",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedProjectRef": {
+      "title": "SharedProjectRef",
+      "description": "Per-user bookmark referencing a shared collaborative STAGE//OS project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "editor", "viewer"]
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "ownerId",
+        "projectName",
+        "role",
+        "inviteId",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "SharedProject": {
+      "title": "SharedProject",
+      "description": "Real-time cloud-synchronized collaborative STAGE//OS project workspace accessible to invited members without opening local ports.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "location": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "rev": {
+          "type": "number"
+        },
+        "payload": {
+          "type": "object"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "type",
+        "date",
+        "location",
+        "rev",
+        "payload",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedProjectMember": {
+      "title": "SharedProjectMember",
+      "description": "Membership and RBAC role document gating access to a SharedProject and its real-time presence.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "editor", "viewer"]
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "color": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^#[0-9a-fA-F]{3,8}$"
+        },
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "projectId",
+        "ownerId",
+        "role",
+        "displayName",
+        "email",
+        "color",
+        "inviteId",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "CollabPresence": {
+      "title": "CollabPresence",
+      "description": "Ephemeral real-time collaboration presence (cursor, active highlight, text selection, remote window, call-here) for a SharedProject member.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "color": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^#[0-9a-fA-F]{3,8}$"
+        },
+        "activeModule": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "cursorX": {
+          "type": "number"
+        },
+        "cursorY": {
+          "type": "number"
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "selectionText": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "windowState": {
+          "type": "object"
+        },
+        "callHere": {
+          "type": "object"
+        },
+        "lastPingMs": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "uid",
+        "displayName",
+        "color",
+        "activeModule",
+        "cursorX",
+        "cursorY",
+        "targetId",
+        "selectionText",
+        "lastPingMs",
+        "updatedAt"
+      ]
+    },
+    "ProjectInvite": {
+      "title": "ProjectInvite",
+      "description": "Invitation granting access to 1 to 20 selected projects owned by an authenticated user, either by verified email or unguessable link ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "inviteeEmail": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "projectIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 20
+        },
+        "projectNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 20
+        },
+        "role": {
+          "type": "string",
+          "enum": ["editor", "viewer"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "acceptedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "ownerEmail",
+        "inviteeEmail",
+        "projectIds",
+        "projectNames",
+        "role",
+        "status",
+        "acceptedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private user account profile and workspace preferences strictly isolated to the authenticated owner."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/Project"
+      },
+      "description": "Per-user private STAGE//OS event production projects gated by parent user document existence and strict ownership."
+    },
+    "/users/{userId}/sharedRefs/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/SharedProjectRef"
+      },
+      "description": "Per-user index of shared collaborative projects the user owns or has joined via invite."
+    },
+    "/sharedProjects/{projectId}": {
+      "schema": {
+        "$ref": "#/entities/SharedProject"
+      },
+      "description": "Cloud-synced collaborative project workspaces gated by /sharedProjects/{projectId}/members/{uid}."
+    },
+    "/sharedProjects/{projectId}/members/{memberUid}": {
+      "schema": {
+        "$ref": "#/entities/SharedProjectMember"
+      },
+      "description": "Membership & role documents controlling read/write access and live presence for each shared project."
+    },
+    "/sharedProjects/{projectId}/presence/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/CollabPresence"
+      },
+      "description": "Real-time presence docs for live cursors, active highlights, text selection badges, and remote windows."
+    },
+    "/projectInvites/{inviteId}": {
+      "schema": {
+        "$ref": "#/entities/ProjectInvite"
+      },
+      "description": "Multi-project cloud collaboration invitations (1-20 projects per invite) by email or shareable link."
+    }
+  }
+}

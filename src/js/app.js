@@ -1,5 +1,5 @@
 import { store, DEFAULT_SHORTCUTS } from "./store.js";
-import { esc, fmtBRL } from "./utils/helpers.js";
+import { esc, fmtBRL, downloadJsonFile } from "./utils/helpers.js";
 import { svgIcon, hasIcon } from "./utils/icons.js";
 import { MODULE_CATALOG, PROJECT_TEMPLATES, COLOR_PRESETS, createProjectFromTemplate } from "./templates.js";
 import { collab } from "./collab.js";
@@ -24,6 +24,10 @@ import { openAccountModal, ensureAccount, hasAccount, identityLabel } from "./ac
 import { fetchSession, openBrowserLogin } from "./auth-client.js";
 import { initContextMenu } from "./context-menu.js";
 import { initMobileShell } from "./mobile-shell.js";
+import { cloudSync } from "./cloud-sync.js";
+import { installGlobalErrorHandlers, runInModuleBoundary, errorLog } from "./utils/error-boundary.js";
+import { moduleLifecycle, modalLifecycle } from "./utils/lifecycle.js";
+import { pwaManager } from "./utils/pwa-manager.js";
 
 let appInfo = {
   version: "1.2.7",
@@ -181,17 +185,25 @@ export const ui = {
     } catch (_) {}
   },
   openModal(title, html, onMount) {
+    modalLifecycle.dispose();
     document.getElementById("modalTitle").textContent = title;
     const body = document.getElementById("modalBody");
     body.innerHTML = html;
     document.getElementById("modalBackdrop").classList.add("open");
-    if (onMount) onMount(body);
-    const firstInput = body.querySelector("input, textarea, select");
-    if (firstInput) setTimeout(() => firstInput.focus(), 30);
+    if (onMount) onMount(body, modalLifecycle);
+    if (!document.documentElement.classList.contains("stage-mobile")) {
+      const firstInput = body.querySelector("input, textarea, select");
+      if (firstInput) setTimeout(() => firstInput.focus(), 30);
+    }
   },
   closeModal() {
+    modalLifecycle.dispose();
     document.getElementById("modalBackdrop").classList.remove("open");
   },
+  lifecycle: moduleLifecycle,
+  modalLifecycle,
+  errorLog,
+  pwa: pwaManager,
   promptModal(title, label, placeholder, onSubmit) {
     ui.openModal(title, `
       <div class="field"><label>${esc(label)}</label><input type="text" id="pmVal" placeholder="${esc(placeholder)}"></div>
@@ -558,22 +570,50 @@ export function renderShell() {
   }
 
   const root = document.getElementById("moduleRoot");
-  if (activeModule === "settings") renderSettings(root, ui, appInfo, updaterState);
-  else if (activeModule === "rich-templates") renderRichTemplates(root, ui);
-  else if (!proj) renderEmptyWorkspace(root);
-  else if (activeModule === "overview") renderOverview(root, ui);
-  else if (activeModule === "team") renderTeam(root, ui);
-  else if (activeModule === "tags") renderTags(root, ui);
-  else if (activeModule === "ai") renderAiChat(root, ui, appInfo);
-  else if (activeModule === "tasks") renderTasks(root, ui);
-  else if (activeModule === "finance") renderFinance(root, ui);
-  else if (activeModule === "crm") renderCrm(root, ui);
-  else if (activeModule === "calendar") renderCalendar(root, ui);
-  else if (activeModule === "notes") renderNotes(root, ui);
-  else if (activeModule === "files") renderFiles(root, ui);
+  // Dispose previous module's scoped global listeners & timers before mounting next view
+  moduleLifecycle.dispose();
+
+  runInModuleBoundary(
+    root,
+    activeModule,
+    () => {
+      if (activeModule === "settings") renderSettings(root, ui, appInfo, updaterState);
+      else if (activeModule === "rich-templates") renderRichTemplates(root, ui);
+      else if (!proj) renderEmptyWorkspace(root);
+      else if (activeModule === "overview") renderOverview(root, ui);
+      else if (activeModule === "team") renderTeam(root, ui);
+      else if (activeModule === "tags") renderTags(root, ui);
+      else if (activeModule === "ai") renderAiChat(root, ui, appInfo);
+      else if (activeModule === "tasks") renderTasks(root, ui);
+      else if (activeModule === "finance") renderFinance(root, ui);
+      else if (activeModule === "crm") renderCrm(root, ui);
+      else if (activeModule === "calendar") renderCalendar(root, ui);
+      else if (activeModule === "notes") renderNotes(root, ui);
+      else if (activeModule === "files") renderFiles(root, ui);
+    },
+    {
+      moduleLabel: modMeta.label,
+      canUndo: store.canUndo(),
+      onRetry: () => renderShell(),
+      onUndo: () => {
+        const res = store.undo();
+        if (res?.ok) {
+          ui.toast(`Desfeito: ${res.label || "última ação"}`);
+          renderShell();
+        }
+      },
+      onEmergencyBackup: () => {
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        downloadJsonFile(`stageos-emergency-backup-${stamp}.json`, store.state);
+        ui.toast("Backup emergencial baixado com sucesso.");
+      }
+    }
+  );
 
   collab.renderHighlights();
   collab.renderHub();
+  cloudSync.renderAccountIndicators();
+  pwaManager.renderConnectivityIndicator();
 }
 
 // Navigation helpers
@@ -632,7 +672,7 @@ document.getElementById("projectSelect").onchange = (e) => { if (e.target.value)
 document.getElementById("layoutProfileSelect").onchange = (e) => { store.state.activeProfileId = e.target.value; store.save(false); };
 document.getElementById("btnNewProject").onclick = () => openProjectModal(null, "blank");
 document.getElementById("btnEditProject").onclick = () => { const p = store.getActiveProject(); if (p) openProjectModal(p); else ui.toast("Crie um projeto primeiro."); };
-document.getElementById("btnOpenLogin").onclick = () => { store.state.activeModule = "settings"; store.save(false); };
+document.getElementById("btnOpenLogin").onclick = () => cloudSync.openAccountModal();
 document.getElementById("btnTestCollabTop").onclick = () => ui.openJoinRoomModal();
 document.getElementById("btnQuickTheme").onclick = () => {
   store.state.settings.theme = store.state.settings.theme === "dark" ? "light" : "dark";
@@ -647,6 +687,52 @@ document.getElementById("btnToggleSidebar").onclick = () => {
 document.getElementById("btnCloseSidebar").onclick = () => document.getElementById("appShell").classList.remove("mobile-open");
 document.getElementById("btnCloseModal").onclick = () => ui.closeModal();
 document.getElementById("modalBackdrop").onclick = (e) => { if (e.target.id === "modalBackdrop") ui.closeModal(); };
+
+// Topbar utilities dropdown popover & cloud invite trigger
+(() => {
+  const btnUtil = document.getElementById("btnTopUtilities");
+  const menuUtil = document.getElementById("topbarUtilitiesMenu");
+  const wrapUtil = document.getElementById("topbarMenuWrap");
+  const closeUtil = () => {
+    menuUtil?.classList.remove("open");
+    btnUtil?.setAttribute("aria-expanded", "false");
+    btnUtil?.classList.remove("active");
+  };
+  if (btnUtil && menuUtil) {
+    btnUtil.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = !menuUtil.classList.contains("open");
+      if (willOpen) {
+        menuUtil.classList.add("open");
+        btnUtil.setAttribute("aria-expanded", "true");
+        btnUtil.classList.add("active");
+      } else {
+        closeUtil();
+      }
+    };
+    menuUtil.addEventListener("click", () => {
+      setTimeout(closeUtil, 0);
+    });
+    document.addEventListener("click", (e) => {
+      if (menuUtil.classList.contains("open") && !wrapUtil?.contains(e.target)) {
+        closeUtil();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && menuUtil.classList.contains("open")) closeUtil();
+    });
+  }
+  const btnInvite = document.getElementById("btnCloudInviteTop");
+  if (btnInvite) {
+    btnInvite.onclick = () => {
+      if (typeof cloudSync.openShareModal === "function") {
+        cloudSync.openShareModal();
+      } else {
+        cloudSync.openAccountModal();
+      }
+    };
+  }
+})();
 
 // Draggable Sidebar Resizer (190px..400px, persisted to store.state.settings.sidebarWidth)
 function initSidebarResizer() {
@@ -726,8 +812,10 @@ function initSidebarResizer() {
   // Close mobile sidebar drawer when clicking outside sidebar
   document.addEventListener("click", (e) => {
     if (window.innerWidth <= 900 && shell.classList.contains("mobile-open")) {
-      if (!e.target.closest("#sidebar") && !e.target.closest("#btnToggleSidebar")) {
+      if (!e.target.closest("#sidebar") && !e.target.closest("#btnToggleSidebar") && !e.target.closest(".stage-mobile-nav")) {
         shell.classList.remove("mobile-open");
+        document.documentElement.classList.remove("stage-drawer-open");
+        document.getElementById("stageMobileDrawerBackdrop")?.classList.remove("open");
       }
     }
   });
@@ -1545,11 +1633,19 @@ bindGlobalShortcuts();
 setInterval(() => { checkScheduledReminders(); checkAutoBackup(); }, 60000);
 
 async function bootstrap() {
+  installGlobalErrorHandlers();
+  setBootProgress(25, "Restaurando banco local (IndexedDB)...");
+  await store.hydrateFromIndexedDB();
+
   setBootProgress(40, "Aplicando tema e preferências...");
   ui.applySettings();
   initMentionsEngine();
   initNotifications(ui);
   setTimeout(() => { checkScheduledReminders(); checkAutoBackup(); }, 4000);
+
+  document.getElementById("btnPwaInstallTop")?.addEventListener("click", () => {
+    void pwaManager.promptInstall();
+  });
 
   window.addEventListener("navigate:settings", (e) => {
     const tab = e.detail?.tab || "versoes";
@@ -1596,6 +1692,12 @@ async function bootstrap() {
   renderShell();
   finishBootSplash();
 
+  // Inicializa PWA (Service Worker + instalação + indicador offline/fila)
+  pwaManager.init({
+    ui,
+    onReconnect: () => cloudSync.flushOfflineQueue?.()
+  });
+
   // Acesso pelo navegador (túnel/mobile): sessão por cookie + mesmo WS da sala.
   if (!window.electronAPI && typeof window !== "undefined") {
     try {
@@ -1633,18 +1735,8 @@ async function bootstrap() {
     }
   }
 
-  // Primeiro uso / janela limpa: identidade persistente antes de começar.
-  // No navegador externo a sessão já identificou o usuário: nada de pedir conta.
-  const externalBrowser = Boolean(window.__STAGEOS_BOOT__);
-  if (!store.state.onboardingDone && !externalBrowser) {
-    if (!hasAccount() && !window.electronAPI) {
-      setTimeout(() => openAccountModal(ui, { reason: "Crie sua conta para não perder seu trabalho neste navegador." }), 600);
-    } else {
-      setTimeout(() => openOnboardingModal(), 500);
-    }
-  } else if (store.session.isCleanWindow && !hasAccount()) {
-    setTimeout(() => openAccountModal(ui, { reason: "Você abriu uma janela limpa. Entre na sua conta para retomar seus dados." }), 400);
-  }
+  // Inicializa Firebase Auth (Google) + Firestore Persistence por usuário
+  cloudSync.init({ ui, renderShell });
 }
 
 // ==================== v1.6 ROOM STATE ====================

@@ -2,6 +2,7 @@ import { store } from "../store.js";
 import { collab } from "../collab.js";
 import { esc, parseLocalDate } from "../utils/helpers.js";
 import { svgIcon } from "../utils/icons.js";
+import { moduleLifecycle } from "../utils/lifecycle.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
 import { openDirectMessageWith } from "./ai-chat.js";
@@ -1544,10 +1545,12 @@ function renderTeamBoard(container, team, ui, searchInputEl = null) {
     if (e.button !== 0 || e.target.closest(".sticky-note") || e.target.closest(".board-controls")) return;
     vp.classList.add("panning");
     const sx = e.clientX - boardCam.x, sy = e.clientY - boardCam.y;
+    const dragCtrl = new AbortController();
+    moduleLifecycle.signal.addEventListener("abort", () => dragCtrl.abort(), { once: true });
     const onMove = (ev) => { boardCam.x = ev.clientX - sx; boardCam.y = ev.clientY - sy; applyCam(); };
-    const onUp = () => { vp.classList.remove("panning"); document.removeEventListener("mousemove", onMove); document.removeEventListener("mouseup", onUp); };
-    document.addEventListener("mousemove", onMove);
-    document.addEventListener("mouseup", onUp);
+    const onUp = () => { vp.classList.remove("panning"); dragCtrl.abort(); };
+    document.addEventListener("mousemove", onMove, { signal: dragCtrl.signal });
+    document.addEventListener("mouseup", onUp, { signal: dragCtrl.signal });
   };
 
   vp.addEventListener("wheel", (e) => {
@@ -1567,14 +1570,14 @@ function renderTeamBoard(container, team, ui, searchInputEl = null) {
   container.querySelector("#bcCenter").onclick = centerBoard;
 
   const onKey = (e) => {
-    if (!document.body.contains(vp)) { window.removeEventListener("keydown", onKey); return; }
+    if (!document.body.contains(vp)) return;
     const ae = document.activeElement;
     if (ae && (["INPUT", "TEXTAREA", "SELECT"].includes(ae.tagName) || ae.isContentEditable)) return;
     if (e.key === "+" || e.key === "=") setZoom(boardCam.scale + 0.15);
     else if (e.key === "-") setZoom(boardCam.scale - 0.15);
     else if (e.key === "0") centerBoard();
   };
-  window.addEventListener("keydown", onKey);
+  moduleLifecycle.on(window, "keydown", onKey);
 
   // Interactive checklist checkboxes inside sticky rich-text views
   container.querySelectorAll(".sticky-rich-view").forEach(viewEl => {

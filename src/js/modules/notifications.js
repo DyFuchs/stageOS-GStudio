@@ -68,7 +68,9 @@ function createNotificationsButton() {
     e.stopPropagation();
     toggleNotificationsPanel();
   });
-  topbarRight.insertBefore(notificationsButton, topbarRight.firstChild);
+  const slot = document.getElementById("topbarNotifSlot");
+  if (slot) slot.appendChild(notificationsButton);
+  else topbarRight.insertBefore(notificationsButton, topbarRight.firstChild);
 }
 
 function updateUnreadCount() {

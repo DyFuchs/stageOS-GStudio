@@ -4,7 +4,7 @@
  * Tags, Pessoal e Equipe. Rich text templates mantêm o atalho /comando.
  */
 import { store, DEFAULT_RICH_TEMPLATES, DEFAULT_TEMPLATE_BUNDLES } from "../store.js";
-import { esc, uid, todayLocalYMD, fmtBRL } from "../utils/helpers.js";
+import { esc, uid, todayLocalYMD, fmtBRL, getSharedUi as getUi } from "../utils/helpers.js";
 import { svgIcon } from "../utils/icons.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
@@ -25,10 +25,6 @@ let activeHubTab = "task";
 let rtSearch = "";
 let rtCat = "";
 let structuredSearch = "";
-
-function getUi(ui) {
-  return ui && typeof ui.toast === "function" ? ui : window.stageUi;
-}
 
 function ensureTemplatesList() {
   if (!Array.isArray(store.state.richTemplates)) {

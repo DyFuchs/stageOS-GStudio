@@ -310,8 +310,8 @@ export function renderNotes(root, ui) {
   const selCount = selectedNoteIds.size;
 
   root.innerHTML = `
-    <div class="versions-split" style="min-height:460px;align-items:start;">
-      <div class="card" style="padding:12px;">
+    <div class="versions-split notes-workspace">
+      <div class="card notes-list-pane">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px;">
           <h3 style="margin:0;">${svgIcon("notes", 15)} Atas & Notas (${notes.length})</h3>
           ${notes.length ? `<button type="button" class="micro-btn" id="btnToggleAllNotes">${selCount === notes.length ? "Limpar" : "Sel. Todas"}</button>` : ""}
@@ -336,44 +336,54 @@ export function renderNotes(root, ui) {
           </div>
         ` : ""}
 
-        ${notes.map(n => {
-          const isSel = selectedNoteIds.has(n.id);
-          const snippet = getNoteSnippet(n.content);
-          return `
-            <div data-nid="${esc(n.id)}" data-collab-id="note-item-${esc(n.id)}" style="display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:6px;border:1px solid ${current?.id === n.id ? "var(--neon-cyan)" : (isSel ? "var(--neon-purple)" : "var(--border)")};background:${current?.id === n.id ? "rgba(0,240,181,0.1)" : (isSel ? "rgba(168,85,247,0.1)" : "transparent")};">
-              <input type="checkbox" data-nchk="${esc(n.id)}" ${isSel ? "checked" : ""} style="margin-top:3px;">
-              <div style="flex:1;min-width:0;">
-                <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;" id="nlist-title-${esc(n.id)}">${n.pinned ? `<span class="note-pin-badge">${svgIcon("pin", 10)} Fixada</span>` : ""}<span style="overflow:hidden;text-overflow:ellipsis;">${esc(n.title)}</span></div>
-                ${snippet ? `<div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">${esc(snippet)}</div>` : ""}
-                <div style="font-size:10.5px;color:var(--muted);display:flex;justify-content:space-between;margin-top:3px;">
-                  <span>${esc(n.category)}</span><span>${esc(n.updatedAt)}</span>
+        <div class="notes-list-scroll">
+          ${notes.map(n => {
+            const isSel = selectedNoteIds.has(n.id);
+            const snippet = getNoteSnippet(n.content);
+            return `
+              <div data-nid="${esc(n.id)}" data-collab-id="note-item-${esc(n.id)}" style="display:flex;align-items:flex-start;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer;margin-bottom:6px;border:1px solid ${current?.id === n.id ? "var(--neon-cyan)" : (isSel ? "var(--neon-purple)" : "var(--border)")};background:${current?.id === n.id ? "rgba(0,240,181,0.1)" : (isSel ? "rgba(168,85,247,0.1)" : "transparent")};">
+                <input type="checkbox" data-nchk="${esc(n.id)}" ${isSel ? "checked" : ""} style="margin-top:3px;">
+                <div style="flex:1;min-width:0;">
+                  <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:5px;" id="nlist-title-${esc(n.id)}">${n.pinned ? `<span class="note-pin-badge">${svgIcon("pin", 10)} Fixada</span>` : ""}<span style="overflow:hidden;text-overflow:ellipsis;">${esc(n.title)}</span></div>
+                  ${snippet ? `<div style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">${esc(snippet)}</div>` : ""}
+                  <div style="font-size:10.5px;color:var(--muted);display:flex;justify-content:space-between;margin-top:3px;">
+                    <span>${esc(n.category)}</span><span class="mono">${esc(n.updatedAt)}</span>
+                  </div>
                 </div>
               </div>
-            </div>
-          `;
-        }).join("") || `<div style="color:var(--muted);font-size:12.5px;">Nenhuma nota ainda.</div>`}
+            `;
+          }).join("") || `<div style="color:var(--muted);font-size:12.5px;padding:12px 4px;">Nenhuma nota ainda.</div>`}
+        </div>
       </div>
 
-      <div class="card">
+      <div class="card notes-editor-pane">
         ${current ? `
-          <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap;">
-            <input type="text" id="noteTitleInp" data-mentions="1" value="${esc(current.title)}" style="flex:1;min-width:180px;font-weight:700;font-size:15px;" data-collab-id="note-title-${esc(current.id)}">
-            <select id="noteCatInp" style="width:125px;">
-              ${["Ata", "Briefing", "Rider", "Ideia", "Checklist"].map(c => `<option ${current.category === c ? "selected" : ""}>${c}</option>`).join("")}
-            </select>
-            <select id="notePhaseInp" style="width:135px;" title="Fase do Projeto">
-              <option value="">Sem fase</option>
-              ${(typeof store.getProjectPhases === "function" ? store.getProjectPhases(proj) : (proj.phases || [])).map(ph => `<option value="${esc(ph.name)}" ${(current.phase || "") === ph.name ? "selected" : ""}>${esc(ph.name)}</option>`).join("")}
-            </select>
-            <button type="button" class="btn btn-sm" id="btnNoteHistory" title="Histórico de versões (${(current.history || []).length})">${svgIcon("clock", 13)} Histórico</button>
-            <button type="button" class="btn btn-sm" id="btnPopoutNote" title="Abrir em janela flutuante">${svgIcon("window", 13)} Destacar</button>
-            <button type="button" class="btn btn-sm" id="btnPinNote">${svgIcon("pin", 13)} ${current.pinned ? "Desafixar" : "Fixar"}</button>
-            <button type="button" class="btn btn-sm" id="btnDupSingle" title="Duplicar nota">${svgIcon("duplicate", 13)}</button>
-            <button type="button" class="btn btn-sm" id="btnExpNoteMd" title="Exportar nota em Markdown (.md)">${svgIcon("download", 13)} .md</button>
-            <button type="button" class="btn btn-sm" id="btnExpNotePdf" title="Exportar nota em PDF">${svgIcon("printer", 13)} PDF</button>
-            <button type="button" class="btn btn-sm btn-danger" id="btnDelNote" title="Excluir nota">${svgIcon("trash", 13)}</button>
+          <div class="notes-editor-header">
+            <div class="notes-title-row">
+              <input type="text" id="noteTitleInp" data-mentions="1" value="${esc(current.title)}" style="flex:1;min-width:180px;font-weight:700;font-size:15px;" data-collab-id="note-title-${esc(current.id)}">
+              <select id="noteCatInp" style="width:125px;">
+                ${["Ata", "Briefing", "Rider", "Ideia", "Checklist"].map(c => `<option ${current.category === c ? "selected" : ""}>${c}</option>`).join("")}
+              </select>
+              <select id="notePhaseInp" style="width:140px;" title="Fase do Projeto">
+                <option value="">Sem fase</option>
+                ${(typeof store.getProjectPhases === "function" ? store.getProjectPhases(proj) : (proj.phases || [])).map(ph => `<option value="${esc(ph.name)}" ${(current.phase || "") === ph.name ? "selected" : ""}>${esc(ph.name)}</option>`).join("")}
+              </select>
+            </div>
+            <div class="notes-actions-row">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-ghost" id="btnNoteHistory" title="Histórico de versões (${(current.history || []).length})">${svgIcon("clock", 13)} Histórico</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnPopoutNote" title="Abrir em janela flutuante">${svgIcon("window", 13)} Destacar</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnPinNote">${svgIcon("pin", 13)} ${current.pinned ? "Desafixar" : "Fixar"}</button>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-ghost" id="btnDupSingle" title="Duplicar nota">${svgIcon("duplicate", 13)}</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnExpNoteMd" title="Exportar nota em Markdown (.md)">${svgIcon("download", 13)} .md</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnExpNotePdf" title="Exportar nota em PDF">${svgIcon("printer", 13)} PDF</button>
+                <button type="button" class="btn btn-sm btn-danger" id="btnDelNote" title="Excluir nota">${svgIcon("trash", 13)}</button>
+              </div>
+            </div>
           </div>
-          <div id="noteContentMount"></div>
+          <div id="noteContentMount" style="flex:1;display:flex;flex-direction:column;"></div>
           ${(() => {
             const bl = collectNoteBacklinks(proj, current);
             return `

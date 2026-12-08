@@ -9,11 +9,33 @@
  * - Monetary coloring rule: positive -> .c-pos, negative -> .c-neg
  */
 import { store, DEFAULT_FINANCE_TOP_CARDS } from "../store.js";
-import { esc, fmtBRL, nextSeqId, uid, todayLocalYMD } from "../utils/helpers.js";
+import {
+  esc,
+  fmtBRL,
+  nextSeqId,
+  uid,
+  todayLocalYMD,
+  getSharedUi as getUi,
+  htmlToPlainText,
+  debounce,
+  paginateItems
+} from "../utils/helpers.js";
+import {
+  parseDelimited,
+  parseXlsxBuffer as parseXlsxFile
+} from "../utils/spreadsheet.js";
 import { svgIcon, hasIcon } from "../utils/icons.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
-import { fetchShotgunEvents, syncShotgunToProject, parseShotgunSpreadsheetFile, applyShotgunImportToProject } from "../utils/shotgun.js";
+import {
+  fetchShotgunEvents,
+  syncShotgunToProject,
+  parseShotgunSpreadsheetFile,
+  applyShotgunImportToProject,
+  normalizeFinanceLots,
+  normalizeFinancePromoters
+} from "../utils/shotgun.js";
+import { calculateBreakEvenMetrics } from "../utils/ui-geometry.js";
 
 const DEFAULT_CATEGORIES = [
   "Bilheteria",
@@ -52,19 +74,8 @@ let fMonthFilter = "";
 let fSortCol = "date"; // "date" | "desc" | "category" | "amount" | "payStatus"
 let fSortDir = "desc"; // "asc" | "desc"
 let fDonutMode = "expense"; // "expense" | "income"
-
-function getUi(ui) {
-  return ui && typeof ui.toast === "function" ? ui : window.stageUi;
-}
-
-function htmlToPlainText(raw) {
-  const s = String(raw || "");
-  if (!s) return "";
-  if (!/[<&]/.test(s)) return s;
-  const div = document.createElement("div");
-  div.innerHTML = s.replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n");
-  return (div.textContent || div.innerText || "").trim();
-}
+let fPage = 1;
+const FIN_PAGE_SIZE = 60;
 
 function isRowReimbursement(row) {
   if (!row) return false;
@@ -94,14 +105,14 @@ function renderCategoryDonutSvg(rows, mode = "expense") {
     total += val;
   }
   const items = Array.from(byCat.entries()).sort((a, b) => b[1] - a[1]);
-  const R = 48, C = 2 * Math.PI * R;
+  const R = 52, C = 2 * Math.PI * R;
   let offset = 0;
 
   const slices = items.map(([cat, val], idx) => {
     const frac = total > 0 ? val / total : 0;
     const dash = frac * C;
     const color = DONUT_PALETTE[idx % DONUT_PALETTE.length];
-    const seg = `<circle cx="64" cy="64" r="${R}" fill="none" stroke="${color}" stroke-width="18" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 64 64)"><title>${esc(cat)}: ${esc(fmtBRL(val))} (${Math.round(frac * 100)}%)</title></circle>`;
+    const seg = `<circle cx="68" cy="68" r="${R}" fill="none" stroke="${color}" stroke-width="15" stroke-dasharray="${dash.toFixed(2)} ${(C - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 68 68)"><title>${esc(cat)}: ${esc(fmtBRL(val))} (${Math.round(frac * 100)}%)</title></circle>`;
     offset += dash;
     return { cat, val, pct: Math.round(frac * 100), color, seg };
   });
@@ -117,11 +128,11 @@ function renderCategoryDonutSvg(rows, mode = "expense") {
       </div>
       ${items.length ? `
         <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;">
-          <svg width="128" height="128" viewBox="0 0 128 128" style="flex-shrink:0;">
-            <circle cx="64" cy="64" r="${R}" fill="none" stroke="var(--border)" stroke-width="18"/>
+          <svg width="136" height="136" viewBox="0 0 136 136" style="flex-shrink:0;">
+            <circle cx="68" cy="68" r="${R}" fill="none" stroke="var(--border)" stroke-width="15"/>
             ${slices.map(s => s.seg).join("")}
-            <text x="64" y="61" text-anchor="middle" fill="var(--muted)" font-size="9.5">${mode === "expense" ? "Saídas" : "Entradas"}</text>
-            <text x="64" y="75" text-anchor="middle" fill="${mode === "expense" ? "#ef4444" : "#22c55e"}" font-size="11" font-weight="700" font-family="var(--font-mono)">${esc(fmtBRL(mode === "expense" ? -total : total))}</text>
+            <text x="68" y="64" text-anchor="middle" fill="var(--muted)" font-size="9.5">${mode === "expense" ? "Saídas" : "Entradas"}</text>
+            <text x="68" y="78" text-anchor="middle" fill="${mode === "expense" ? "#ef4444" : "#22c55e"}" font-size="9.5" font-weight="700" font-family="var(--font-mono)">${esc(fmtBRL(mode === "expense" ? -total : total))}</text>
           </svg>
           <div class="donut-legend" style="display:flex;flex-wrap:wrap;gap:6px;flex:1;min-width:180px;">
             ${slices.map(s => `
@@ -267,8 +278,8 @@ function ensureFinanceStructure(proj) {
   }
   const fin = proj.finance;
   if (!Array.isArray(fin.ledger)) fin.ledger = [];
-  if (!Array.isArray(fin.lots)) fin.lots = [];
-  if (!Array.isArray(fin.promoters)) fin.promoters = [];
+  fin.lots = normalizeFinanceLots(fin.lots);
+  fin.promoters = normalizeFinancePromoters(fin.promoters);
 
   if (!Array.isArray(fin.workbooks) || !fin.workbooks.length) {
     fin.workbooks = [{
@@ -626,161 +637,7 @@ function parseLocalizedAmount(raw) {
   return neg ? -Math.abs(n) : n;
 }
 
-function detectDelimiter(text) {
-  const first = text.split(/\r?\n/).find(l => l.trim()) || "";
-  const counts = { "\t": 0, ";": 0, ",": 0 };
-  let inQ = false;
-  for (let i = 0; i < first.length; i++) {
-    const ch = first[i];
-    if (ch === '"') inQ = !inQ;
-    else if (!inQ && counts[ch] !== undefined) counts[ch]++;
-  }
-  if (counts["\t"] > 0 && counts["\t"] >= counts[";"] && counts["\t"] >= counts[","]) return "\t";
-  if (counts[";"] >= counts[","] && counts[";"] > 0) return ";";
-  return ",";
-}
-
-function parseDelimited(rawText) {
-  const text = String(rawText || "").replace(/^\uFEFF/, "");
-  const delim = detectDelimiter(text);
-  const rows = [];
-  let row = [];
-  let cell = "";
-  let inQ = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQ) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') { cell += '"'; i++; }
-        else inQ = false;
-      } else cell += ch;
-    } else if (ch === '"') {
-      inQ = true;
-    } else if (ch === delim) {
-      row.push(cell.trim());
-      cell = "";
-    } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(cell.trim());
-      if (row.some(c => c !== "")) rows.push(row);
-      row = [];
-      cell = "";
-    } else {
-      cell += ch;
-    }
-  }
-  row.push(cell.trim());
-  if (row.some(c => c !== "")) rows.push(row);
-  return { rows, label: delim === "\t" ? "TSV" : (delim === ";" ? "CSV (;)" : "CSV (,)") };
-}
-
-function colLettersToIndex(ref) {
-  const m = String(ref || "").match(/^([A-Z]+)/i);
-  if (!m) return -1;
-  let idx = 0;
-  for (const ch of m[1].toUpperCase()) idx = idx * 26 + (ch.charCodeAt(0) - 64);
-  return idx - 1;
-}
-
-async function inflateRawBytes(bytes) {
-  if (typeof DecompressionStream !== "function") {
-    throw new Error("DecompressionStream indisponível neste ambiente. Exporte a planilha como CSV.");
-  }
-  const ds = new DecompressionStream("deflate-raw");
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-async function parseXlsxFile(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const view = new DataView(arrayBuffer);
-  const dec = new TextDecoder("utf-8");
-
-  let eocd = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
-    if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  }
-  if (eocd < 0) throw new Error("Arquivo .xlsx inválido.");
-
-  const count = view.getUint16(eocd + 10, true);
-  let off = view.getUint32(eocd + 16, true);
-  const entries = new Map();
-
-  for (let i = 0; i < count; i++) {
-    if (off + 46 > bytes.length || view.getUint32(off, true) !== 0x02014b50) break;
-    const method = view.getUint16(off + 10, true);
-    const compSize = view.getUint32(off + 20, true);
-    const nameLen = view.getUint16(off + 28, true);
-    const extraLen = view.getUint16(off + 30, true);
-    const commLen = view.getUint16(off + 32, true);
-    const localOff = view.getUint32(off + 42, true);
-    const name = dec.decode(bytes.subarray(off + 46, off + 46 + nameLen));
-    off += 46 + nameLen + extraLen + commLen;
-    entries.set(name, { method, compSize, localOff });
-  }
-
-  const readText = async (name) => {
-    const meta = entries.get(name);
-    if (!meta) return null;
-    const lo = meta.localOff;
-    if (lo + 30 > bytes.length || view.getUint32(lo, true) !== 0x04034b50) return null;
-    const nl = view.getUint16(lo + 26, true);
-    const el = view.getUint16(lo + 28, true);
-    const raw = bytes.subarray(lo + 30 + nl + el, lo + 30 + nl + el + meta.compSize);
-    if (meta.method === 0) return dec.decode(raw);
-    if (meta.method === 8) return dec.decode(await inflateRawBytes(raw));
-    throw new Error(`Compressão ZIP não suportada (${meta.method}).`);
-  };
-
-  const parser = new DOMParser();
-  const shared = [];
-  const ssXml = await readText("xl/sharedStrings.xml");
-  if (ssXml) {
-    const doc = parser.parseFromString(ssXml, "application/xml");
-    Array.from(doc.getElementsByTagName("*"))
-      .filter(el => el.localName === "si")
-      .forEach(si => {
-        const ts = Array.from(si.getElementsByTagName("*")).filter(el => el.localName === "t");
-        shared.push(ts.map(t => t.textContent || "").join(""));
-      });
-  }
-
-  const sheets = Array.from(entries.keys())
-    .filter(k => /^xl\/worksheets\/sheet\d+\.xml$/i.test(k))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  if (!sheets.length) throw new Error("Nenhuma aba encontrada no arquivo .xlsx.");
-
-  const xml = await readText(sheets[0]);
-  const doc = parser.parseFromString(xml, "application/xml");
-  const rows = [];
-  Array.from(doc.getElementsByTagName("*"))
-    .filter(el => el.localName === "row")
-    .forEach(rEl => {
-      const out = [];
-      let fb = 0;
-      Array.from(rEl.children).filter(el => el.localName === "c").forEach(cEl => {
-        const ref = cEl.getAttribute("r");
-        const ci = ref ? colLettersToIndex(ref) : fb;
-        const idx = ci >= 0 ? ci : fb;
-        fb = idx + 1;
-        const ct = cEl.getAttribute("t") || "";
-        let val = "";
-        if (ct === "inlineStr") {
-          val = Array.from(cEl.getElementsByTagName("*")).filter(e => e.localName === "t").map(t => t.textContent || "").join("");
-        } else {
-          const vEl = Array.from(cEl.children).find(e => e.localName === "v");
-          const rv = vEl ? (vEl.textContent || "") : "";
-          if (ct === "s") val = shared[parseInt(rv, 10)] ?? "";
-          else val = rv;
-        }
-        out[idx] = String(val || "").trim();
-      });
-      if (out.some(Boolean)) rows.push(out);
-    });
-
-  return { rows, label: "Excel (.xlsx)" };
-}
+// Spreadsheet parsing (CSV/TSV/XLSX) unified in ../utils/spreadsheet.js
 
 function normCol(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -1357,6 +1214,8 @@ function openImportSpreadsheetModal(proj, ui) {
 
     body.querySelector("#finImpRun").onclick = () => {
       if (!parsed?.entries?.length) return;
+      store.pushUndoSnapshot(`Importar planilha (${parsed.entries.length} lançamentos)`);
+      void store.createSnapshot("Backup automático pré-planilha Financeiro", "auto");
       if (destMode === "current_sheet") {
         activeSh.rows.push(...parsed.entries);
       } else if (destMode === "new_sheet") {
@@ -1462,31 +1321,45 @@ function openPromoterModal(ui, fin, existing = null) {
 }
 
 function openLotModal(ui, fin, existing = null) {
+  ui = getUi(ui);
   const isEdit = Boolean(existing);
   ui.openModal(isEdit ? "Editar Lote de Ingressos" : "Novo Lote de Ingressos", `
     <div class="field"><label>Nome do Lote</label><input type="text" id="mlTitle" value="${esc(existing?.title || "")}" placeholder="Ex: Lote 3 — Porta"></div>
     <div class="grid-3">
-      <div class="field"><label>Vendidos</label><input type="number" id="mlSold" value="${existing ? existing.sold : 0}"></div>
-      <div class="field"><label>Capacidade (opcional)</label><input type="number" id="mlCap" value="${existing ? (existing.capacity || 0) : 0}"></div>
-      <div class="field"><label>Preço Unitário (R$)</label><input type="number" id="mlPrice" step="0.01" value="${existing ? existing.price : 30}"></div>
+      <div class="field"><label>Vendidos</label><input type="number" id="mlSold" min="0" value="${existing ? (existing.sold || 0) : 0}"></div>
+      <div class="field"><label>Capacidade (opcional)</label><input type="number" id="mlCap" min="0" value="${existing ? (existing.capacity || 0) : 0}"></div>
+      <div class="field"><label>Preço Unitário (R$)</label><input type="number" id="mlPrice" min="0" step="0.01" value="${existing ? (existing.price || 0) : 30}"></div>
     </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
-      <button type="button" class="btn btn-ghost" id="mCancel">Cancelar</button>
-      <button type="button" class="btn btn-neon" id="mSaveLot">${isEdit ? "Salvar" : "Adicionar Lote"}</button>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+      <div>
+        ${isEdit ? `<button type="button" class="btn btn-danger btn-sm" id="mDelLot">${svgIcon("trash", 12)} Excluir Lote</button>` : ""}
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-ghost" id="mCancel">Cancelar</button>
+        <button type="button" class="btn btn-neon" id="mSaveLot">${isEdit ? "Salvar" : "Adicionar Lote"}</button>
+      </div>
     </div>
   `, (body) => {
     body.querySelector("#mCancel").onclick = () => ui.closeModal();
+    body.querySelector("#mDelLot")?.addEventListener("click", () => {
+      const targetId = String(existing.id);
+      ui.confirmModal("Excluir Lote?", `Remover "${existing.title || "lote"}"?`, () => {
+        fin.lots = (fin.lots || []).filter((x) => x !== existing && String(x.id) !== targetId);
+        store.save(true);
+        ui.toast("Lote excluído.");
+      });
+    });
     body.querySelector("#mSaveLot").onclick = () => {
       const title = body.querySelector("#mlTitle").value.trim();
       if (!title) return ui.toast("Informe o nome do lote.");
       const data = {
         title,
-        sold: parseInt(body.querySelector("#mlSold").value || "0", 10),
-        capacity: parseInt(body.querySelector("#mlCap").value || "0", 10),
-        price: parseFloat(body.querySelector("#mlPrice").value) || 0
+        sold: Math.max(0, parseInt(body.querySelector("#mlSold").value || "0", 10) || 0),
+        capacity: Math.max(0, parseInt(body.querySelector("#mlCap").value || "0", 10) || 0),
+        price: Math.max(0, parseFloat(body.querySelector("#mlPrice").value) || 0)
       };
       if (isEdit) Object.assign(existing, data);
-      else fin.lots.push({ id: "L" + Date.now().toString(36), ...data });
+      else fin.lots.push({ id: uid("L"), ...data });
       store.save(true);
       ui.closeModal();
       ui.toast(isEdit ? "Lote atualizado!" : "Lote adicionado!");
@@ -1497,40 +1370,72 @@ function openLotModal(ui, fin, existing = null) {
 // ==================== SHOTGUN MODAL (FINANCE) ====================
 function openFinShotgunModal(proj, ui) {
   ui = getUi(ui);
-  const s = store.state.settings || {};
+  if (!store.state.settings) store.state.settings = {};
+  const s = store.state.settings;
   let tab = "api";
   let events = [];
   let loading = false;
   let err = "";
   let parsed = null;
+  let showKey = false;
+  let replaceExistingLots = false;
 
   const renderModal = (body) => {
     body.innerHTML = `
       <div class="seg-control" style="margin-bottom:10px;">
         <button type="button" class="seg-btn ${tab === "api" ? "active" : ""}" id="fsgApi">${svgIcon("zap", 13)} API Shotgun</button>
-        <button type="button" class="seg-btn ${tab === "csv" ? "active" : ""}" id="fsgCsv">${svgIcon("upload", 13)} Planilha Shotgun (CSV)</button>
+        <button type="button" class="seg-btn ${tab === "csv" ? "active" : ""}" id="fsgCsv">${svgIcon("upload", 13)} Planilha Shotgun (CSV / XLSX)</button>
       </div>
-      ${err ? `<div style="color:var(--danger);font-size:12px;margin-bottom:8px;">${esc(err)}</div>` : ""}
+      ${err ? `<div style="color:var(--danger);font-size:12px;margin-bottom:10px;padding:8px 10px;border:1px solid rgba(255,42,133,0.35);border-radius:8px;background:rgba(255,42,133,0.08);">${esc(err)}</div>` : ""}
       ${tab === "api" ? `
-        <div class="grid-2" style="gap:8px;margin-bottom:10px;">
-          <div class="field"><label>Organizer ID</label><input type="text" id="fsgOrg" value="${esc(s.shotgunOrganizerId || "262145")}"></div>
-          <div class="field" style="display:flex;align-items:flex-end;">
-            <button type="button" class="btn btn-neon btn-sm" id="fsgLoad" ${loading ? "disabled" : ""}>${svgIcon("refresh", 13)} ${loading ? "Consultando..." : "Listar Eventos"}</button>
+        <div class="field" style="margin-bottom:8px;">
+          <label>Shotgun API Key / Token (Smartboard → Settings → Integrations)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="${showKey ? "text" : "password"}" id="fsgKey" value="${esc(s.shotgunApiKey || "")}" placeholder="Cole seu token da API Shotgun...">
+            <button type="button" class="btn btn-sm btn-ghost" id="fsgToggleKey" title="Mostrar/ocultar chave">${svgIcon(showKey ? "eye-off" : "eye", 13)}</button>
           </div>
         </div>
+        <div class="grid-2" style="gap:8px;margin-bottom:10px;">
+          <div class="field"><label>Organizer ID (opcional se a chave for JWT)</label><input type="text" id="fsgOrg" value="${esc(s.shotgunOrganizerId || "")}" placeholder="Ex: 262145"></div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <button type="button" class="btn btn-neon btn-sm" id="fsgLoad" style="width:100%;" ${loading ? "disabled" : ""}>${svgIcon("refresh", 13)} ${loading ? "Consultando..." : "Listar Eventos"}</button>
+          </div>
+        </div>
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:10px;color:var(--muted);">
+          <input type="checkbox" id="fsgReplaceLots" ${replaceExistingLots ? "checked" : ""}> Substituir os lotes atuais pelos lotes importados da Shotgun
+        </label>
         <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;">
           ${events.length ? events.map(ev => `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;">
-              <div><strong>${esc(ev.name)}</strong><div style="font-size:11.5px;color:var(--muted);">${esc(ev.startTime || "—")} • ${ev.sold || 0} vendido(s)</div></div>
+              <div style="min-width:0;">
+                <strong>${esc(ev.name)}</strong>
+                <div style="font-size:11.5px;color:var(--muted);">
+                  ${esc(ev.startTime || "—")} • <strong>${ev.sold || 0}</strong> vendido(s) • ${(ev.deals || []).length} lote(s)${(ev.promoters || []).length ? ` • ${ev.promoters.length} promoter(s)` : ""}
+                </div>
+              </div>
               <button type="button" class="btn btn-sm btn-neon" data-fsg-sync="${esc(ev.id)}">${svgIcon("download", 12)} Sincronizar</button>
             </div>
-          `).join("") : `<div style="font-size:12px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Clique em "Listar Eventos" para buscar seus eventos da Shotgun.</div>`}
+          `).join("") : `<div style="font-size:12px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Informe sua API Key (e Organizer ID, se necessário) e clique em "Listar Eventos".</div>`}
         </div>
       ` : `
-        <div class="field"><label>CSV/TSV exportado da Shotgun Smartboard</label><input type="file" id="fsgFile" accept=".csv,.tsv,.txt" style="padding:8px;cursor:pointer;"></div>
+        <div class="field"><label>Planilha exportada da Shotgun Smartboard (.csv, .tsv ou .xlsx)</label><input type="file" id="fsgFile" accept=".csv,.tsv,.txt,.xlsx,.xls" style="padding:8px;cursor:pointer;"></div>
+        <label style="font-size:12px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-top:6px;color:var(--muted);">
+          <input type="checkbox" id="fsgReplaceLots" ${replaceExistingLots ? "checked" : ""}> Substituir os lotes atuais pelos lotes desta planilha
+        </label>
         ${parsed ? `
-          <div style="padding:10px;border:1px solid var(--border-strong);border-radius:8px;margin-top:8px;font-size:12.5px;">
-            Detectados: <strong>${parsed.lots.length}</strong> lote(s), <strong>${parsed.ledgerEntries.length}</strong> venda(s) e <strong>${parsed.contacts.length}</strong> contato(s) CRM.
+          <div style="padding:10px;border:1px solid var(--border-strong);border-radius:8px;margin-top:8px;font-size:12.5px;display:flex;flex-direction:column;gap:6px;">
+            <div>
+              Detectados: <strong>${parsed.lots.length}</strong> lote(s) único(s)
+              (<strong>${parsed.lots.reduce((a, l) => a + (Number(l.sold) || 0), 0)}</strong> ingressos vendidos),
+              <strong>${(parsed.promoters || []).length}</strong> promoter(s),
+              <strong>${parsed.ledgerEntries.length}</strong> lançamento(s) e
+              <strong>${parsed.contacts.length}</strong> contato(s) CRM.
+            </div>
+            ${parsed.lots.length ? `
+              <div style="display:flex;flex-wrap:wrap;gap:5px;">
+                ${parsed.lots.slice(0, 8).map(l => `<span class="chip">${esc(l.title)}: <strong>${l.sold}x</strong></span>`).join("")}
+              </div>
+            ` : ""}
           </div>
           <div style="display:flex;justify-content:flex-end;margin-top:10px;">
             <button type="button" class="btn btn-neon" id="fsgApply">Importar Tudo</button>
@@ -1540,8 +1445,19 @@ function openFinShotgunModal(proj, ui) {
     `;
     body.querySelector("#fsgApi").onclick = () => { tab = "api"; err = ""; renderModal(body); };
     body.querySelector("#fsgCsv").onclick = () => { tab = "csv"; err = ""; renderModal(body); };
+    body.querySelector("#fsgToggleKey")?.addEventListener("click", () => { showKey = !showKey; renderModal(body); });
+    body.querySelector("#fsgKey")?.addEventListener("input", (e) => { s.shotgunApiKey = e.target.value.trim(); store.save(false, true); });
+    body.querySelector("#fsgOrg")?.addEventListener("input", (e) => { s.shotgunOrganizerId = e.target.value.trim(); store.save(false, true); });
+    body.querySelector("#fsgReplaceLots")?.addEventListener("change", (e) => { replaceExistingLots = e.target.checked; });
     body.querySelector("#fsgLoad")?.addEventListener("click", async () => {
-      s.shotgunOrganizerId = body.querySelector("#fsgOrg").value.trim();
+      s.shotgunApiKey = (body.querySelector("#fsgKey")?.value || s.shotgunApiKey || "").trim();
+      s.shotgunOrganizerId = (body.querySelector("#fsgOrg")?.value || s.shotgunOrganizerId || "").trim();
+      store.save(false, true);
+      if (!s.shotgunApiKey) {
+        err = "Cole sua Chave de API (Token) da Shotgun acima para listar seus eventos.";
+        renderModal(body);
+        return;
+      }
       loading = true; err = ""; renderModal(body);
       const res = await fetchShotgunEvents(s.shotgunApiKey, s.shotgunOrganizerId);
       loading = false;
@@ -1552,18 +1468,20 @@ function openFinShotgunModal(proj, ui) {
     body.querySelectorAll("[data-fsg-sync]").forEach(btn => {
       btn.onclick = async () => {
         btn.disabled = true; btn.textContent = "Sincronizando...";
-        const res = await syncShotgunToProject(proj, s.shotgunApiKey, s.shotgunOrganizerId, btn.dataset.fsgSync);
+        const res = await syncShotgunToProject(proj, s.shotgunApiKey, s.shotgunOrganizerId, btn.dataset.fsgSync, { replaceExistingLots });
         if (!res.ok) { err = res.error || "Erro ao sincronizar."; renderModal(body); return; }
         syncActiveWorkbookToLedger(proj);
         store.save(true);
         ui.closeModal();
         const sm = res.summary;
-        ui.toast(`Shotgun sincronizado: +${sm.salesAdded} vendas, +${sm.lotsAdded} lotes, +${sm.crmAdded} contatos!`);
+        const promoMsg = (sm.promotersAdded || sm.promotersUpdated) ? `, ${sm.promotersAdded + sm.promotersUpdated} promoter(s)` : "";
+        ui.toast(`Shotgun sincronizado: +${sm.salesAdded} vendas, ${sm.lotsAdded + sm.lotsUpdated} lote(s)${promoMsg}, +${sm.crmAdded} contatos!`);
       };
     });
     body.querySelector("#fsgFile")?.addEventListener("change", async (e) => {
       const f = e.target.files?.[0];
       if (!f) return;
+      err = "";
       const payload = /\.xlsx?$/i.test(f.name) ? await f.arrayBuffer() : await f.text();
       const res = await parseShotgunSpreadsheetFile(f.name, payload);
       if (!res.ok) { err = res.error; parsed = null; }
@@ -1572,11 +1490,12 @@ function openFinShotgunModal(proj, ui) {
     });
     body.querySelector("#fsgApply")?.addEventListener("click", () => {
       if (!parsed) return;
-      const sm = applyShotgunImportToProject(proj, parsed);
+      const sm = applyShotgunImportToProject(proj, parsed, { replaceExistingLots });
       syncActiveWorkbookToLedger(proj);
       store.save(true);
       ui.closeModal();
-      ui.toast(`Shotgun importado: +${sm.salesAdded} vendas, +${sm.lotsAdded} lotes, +${sm.crmAdded} contatos!`);
+      const promoMsg = (sm.promotersAdded || sm.promotersUpdated) ? `, ${sm.promotersAdded + sm.promotersUpdated} promoter(s)` : "";
+      ui.toast(`Shotgun importado: +${sm.salesAdded} vendas, ${sm.lotsAdded + sm.lotsUpdated} lote(s)${promoMsg}, +${sm.crmAdded} contatos!`);
     });
   };
   ui.openModal("Shotgun (API + Planilha)", "", renderModal);
@@ -1680,8 +1599,9 @@ export function renderFinance(root, ui) {
             <div class="kpi-label">${iconHtml} ${esc(card.label)}</div>
             <div class="kpi-val ${res.cls}">${esc(res.display)}</div>
             ${isBal ? `
-              <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-top:4px;cursor:pointer;">
-                <input type="checkbox" id="chkDeductProm" ${fin.deductPromoters ? "checked" : ""}> Abater promoters (<span class="c-neg">${fmtBRL(-metrics.promComm)}</span>)
+              <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:5px;margin-top:5px;cursor:pointer;line-height:1.25;">
+                <input type="checkbox" id="chkDeductProm" style="flex-shrink:0;" ${fin.deductPromoters ? "checked" : ""}>
+                <span>Abater promoters <span class="c-neg mono" style="white-space:nowrap;">(${fmtBRL(-metrics.promComm)})</span></span>
               </label>
             ` : `<div class="kpi-sub">${esc(res.sub)}</div>`}
           </div>
@@ -1904,7 +1824,7 @@ function renderBudgetsTab(body, proj, fin, metrics, ui) {
 function openBreakEvenModal(proj, fin, metrics, ui) {
   ui = getUi(ui);
   const lots = fin.lots || [];
-  const totalCap = lots.reduce((a, l) => a + Number(l.capacity || l.sold || 0), 0) || 200;
+  const lotsCap = lots.reduce((a, l) => a + Number(l.capacity || l.sold || 0), 0) || 200;
   const totalSold = lots.reduce((a, l) => a + Number(l.sold || 0), 0);
   const grossLots = lots.reduce((a, l) => a + Number(l.sold || 0) * Number(l.price || 0), 0);
   const avgPrice = totalSold > 0
@@ -1912,62 +1832,189 @@ function openBreakEvenModal(proj, fin, metrics, ui) {
     : (lots.length ? lots.reduce((a, l) => a + Number(l.price || 0), 0) / lots.length : 50);
   const totalCosts = Math.abs(metrics.totalOutEvent);
   const feeRate = grossLots > 0 ? Math.min(0.3, (metrics.allRows.reduce((a, r) => a + Number(r.fee || 0), 0)) / grossLots) : 0.08;
-  let occ = 75;
 
-  const renderSim = (body) => {
-    const simTickets = Math.round(totalCap * (occ / 100));
-    const simGross = simTickets * avgPrice;
-    const simNet = simGross * (1 - feeRate);
-    const simProfit = simNet - totalCosts;
-    const netPerTicket = Math.max(0.01, avgPrice * (1 - feeRate));
-    const breakEvenTickets = totalCosts > 0 ? Math.ceil(totalCosts / netPerTicket) : 0;
-    const breakEvenPct = totalCap > 0 ? Math.min(999, Math.round((breakEvenTickets / totalCap) * 100)) : 0;
+  const savedCap = Number(fin.breakEvenBaseCap);
+  let baseCap = Number.isFinite(savedCap) && savedCap > 0 ? Math.round(savedCap) : lotsCap;
+  const savedOcc = Number(fin.breakEvenOcc);
+  let occ = Number.isFinite(savedOcc) && savedOcc >= 0 && savedOcc <= 100 ? Math.round(savedOcc) : 75;
 
+  const mountSim = (body) => {
     body.innerHTML = `
-      <div class="breakeven-box" style="display:flex;flex-direction:column;gap:12px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <div style="font-size:12px;color:var(--muted);">
-            Capacidade base: <strong>${totalCap}</strong> • Ticket médio: <strong class="c-pos">${fmtBRL(avgPrice)}</strong> • Custos totais: <strong class="c-neg">${fmtBRL(-totalCosts)}</strong>
+      <div class="breakeven-box" id="beSimBox">
+        <div class="be-header-grid">
+          <div class="be-cap-card">
+            <label for="beBaseCapInput" class="be-micro-label">Capacidade base (pessoas / ingressos)</label>
+            <div class="be-cap-controls">
+              <button type="button" class="btn btn-sm btn-ghost be-step-btn" id="beCapDec" aria-label="Diminuir capacidade em 50">−50</button>
+              <input type="number" id="beBaseCapInput" class="mono be-cap-input" min="1" max="1000000" step="10" value="${baseCap}" aria-label="Capacidade base">
+              <button type="button" class="btn btn-sm btn-ghost be-step-btn" id="beCapInc" aria-label="Aumentar capacidade em 50">+50</button>
+              <button type="button" class="btn btn-sm btn-ghost" id="beCapReset" title="Restaurar soma dos lotes (${lotsCap})" style="${baseCap === lotsCap ? "display:none;" : ""}">Lotes (${lotsCap})</button>
+            </div>
           </div>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn btn-sm ${occ === 50 ? "btn-neon" : ""}" data-be-preset="50">Conservador 50%</button>
-            <button type="button" class="btn btn-sm ${occ === 75 ? "btn-neon" : ""}" data-be-preset="75">Realista 75%</button>
-            <button type="button" class="btn btn-sm ${occ === 100 ? "btn-neon" : ""}" data-be-preset="100">Sold Out 100%</button>
+
+          <div class="be-meta-strip">
+            <div class="be-meta-item">
+              <span>Ticket médio</span>
+              <strong class="mono c-pos">${fmtBRL(avgPrice)}</strong>
+            </div>
+            <div class="be-meta-item">
+              <span>Custos totais</span>
+              <strong class="mono c-neg">${fmtBRL(-totalCosts)}</strong>
+            </div>
+            <div class="be-meta-item">
+              <span>Taxa est.</span>
+              <strong class="mono">${Math.round(feeRate * 100)}%</strong>
+            </div>
           </div>
         </div>
 
-        <div class="field">
-          <label>Ocupação Simulada: <strong class="mono" style="font-size:14px;">${occ}% (${simTickets} ingressos)</strong></label>
-          <input type="range" id="beOccRange" min="10" max="100" step="1" value="${occ}" style="width:100%;">
+        <div class="be-slider-card">
+          <div class="be-slider-head">
+            <label for="beOccRange">
+              Ocupação simulada: <strong class="mono be-occ-readout" id="beOccReadout">${occ}%</strong>
+              <span class="be-tickets-pill mono" id="beTicketsReadout">0 ingressos</span>
+            </label>
+            <div class="be-presets" role="group" aria-label="Cenários rápidos de ocupação">
+              <button type="button" class="btn btn-sm" data-be-preset="50">Conservador 50%</button>
+              <button type="button" class="btn btn-sm" data-be-preset="75">Realista 75%</button>
+              <button type="button" class="btn btn-sm" data-be-preset="100">Sold Out 100%</button>
+            </div>
+          </div>
+
+          <div class="be-range-wrap">
+            <input type="range" id="beOccRange" class="be-range-input" min="0" max="100" step="1" value="${occ}" aria-label="Ocupação simulada em porcentagem">
+            <div class="be-scale-ticks mono" aria-hidden="true">
+              <span>0%</span>
+              <span>25%</span>
+              <span>50%</span>
+              <span>75%</span>
+              <span>100%</span>
+            </div>
+          </div>
+
         </div>
 
-        <div class="kpi-grid">
+        <div class="kpi-grid be-kpi-grid">
           <div class="kpi">
             <div class="kpi-label">Ponto de Equilíbrio</div>
-            <div class="kpi-val">${breakEvenTickets} ing.</div>
-            <div class="kpi-sub">${breakEvenPct}% da capacidade</div>
+            <div class="kpi-val" id="beKpiTickets">0 ing.</div>
+            <div class="kpi-sub" id="beKpiPct">0% da capacidade</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Receita Bruta Projetada</div>
-            <div class="kpi-val c-pos">${fmtBRL(simGross)}</div>
-            <div class="kpi-sub">Líquida: ${fmtBRL(simNet)}</div>
+            <div class="kpi-val c-pos" id="beKpiGross">R$ 0,00</div>
+            <div class="kpi-sub" id="beKpiNet">Líquida: R$ 0,00</div>
           </div>
           <div class="kpi">
             <div class="kpi-label">Resultado Projetado</div>
-            <div class="kpi-val ${simProfit >= 0 ? "c-pos" : "c-neg"}">${fmtBRL(simProfit)}</div>
-            <div class="kpi-sub">${simProfit >= 0 ? "Acima do Break-Even" : "Abaixo do Break-Even"}</div>
+            <div class="kpi-val" id="beKpiProfit">R$ 0,00</div>
+            <div class="kpi-sub" id="beKpiStatus">—</div>
           </div>
         </div>
       </div>
     `;
 
-    body.querySelector("#beOccRange").oninput = (e) => { occ = Number(e.target.value); renderSim(body); };
-    body.querySelectorAll("[data-be-preset]").forEach(btn => {
-      btn.onclick = () => { occ = Number(btn.dataset.bePreset); renderSim(body); };
+    const rangeEl = body.querySelector("#beOccRange");
+    const capInput = body.querySelector("#beBaseCapInput");
+    const capResetBtn = body.querySelector("#beCapReset");
+    const occReadout = body.querySelector("#beOccReadout");
+    const ticketsReadout = body.querySelector("#beTicketsReadout");
+    const kpiTickets = body.querySelector("#beKpiTickets");
+    const kpiPct = body.querySelector("#beKpiPct");
+    const kpiGross = body.querySelector("#beKpiGross");
+    const kpiNet = body.querySelector("#beKpiNet");
+    const kpiProfit = body.querySelector("#beKpiProfit");
+    const kpiStatus = body.querySelector("#beKpiStatus");
+    const presetBtns = Array.from(body.querySelectorAll("[data-be-preset]"));
+
+    const persistSim = () => {
+      fin.breakEvenBaseCap = baseCap;
+      fin.breakEvenOcc = occ;
+      store.save(true, true);
+    };
+
+    const updateView = () => {
+      const m = calculateBreakEvenMetrics({
+        baseCapacity: baseCap,
+        occupancyPct: occ,
+        avgPrice,
+        totalCosts,
+        feeRate
+      });
+
+      rangeEl.style.setProperty("--be-pct", `${m.occupancyPct}%`);
+      occReadout.textContent = `${m.occupancyPct}%`;
+      ticketsReadout.textContent = `${m.simTickets} de ${m.baseCapacity} ing.`;
+
+      kpiTickets.textContent = `${m.breakEvenTickets} ing.`;
+      kpiPct.textContent = `${m.breakEvenPct}% da capacidade`;
+      kpiGross.textContent = fmtBRL(m.simGross);
+      kpiNet.textContent = `Líquida: ${fmtBRL(m.simNet)}`;
+      kpiProfit.textContent = fmtBRL(m.simProfit);
+      kpiProfit.classList.toggle("c-pos", m.isProfitable);
+      kpiProfit.classList.toggle("c-neg", !m.isProfitable);
+      kpiStatus.textContent = m.isProfitable ? "Acima do Break-Even" : "Abaixo do Break-Even";
+
+      presetBtns.forEach(btn => {
+        btn.classList.toggle("btn-neon", Number(btn.dataset.bePreset) === m.occupancyPct);
+      });
+      if (capResetBtn) {
+        capResetBtn.style.display = baseCap === lotsCap ? "none" : "";
+      }
+    };
+
+    // Smooth dragging: update DOM in-place on input (never destroy the range element!)
+    rangeEl.addEventListener("input", () => {
+      occ = Number(rangeEl.value);
+      updateView();
     });
+    rangeEl.addEventListener("change", persistSim);
+
+    capInput.addEventListener("input", () => {
+      const parsed = Math.round(Number(capInput.value));
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        baseCap = Math.min(1000000, parsed);
+        updateView();
+      }
+    });
+    capInput.addEventListener("change", () => {
+      const parsed = Math.round(Number(capInput.value));
+      baseCap = Number.isFinite(parsed) && parsed >= 1 ? Math.min(1000000, parsed) : lotsCap;
+      capInput.value = String(baseCap);
+      updateView();
+      persistSim();
+    });
+
+    const stepCap = (delta) => {
+      baseCap = Math.max(1, Math.min(1000000, baseCap + delta));
+      capInput.value = String(baseCap);
+      updateView();
+      persistSim();
+    };
+    body.querySelector("#beCapDec").onclick = () => stepCap(-50);
+    body.querySelector("#beCapInc").onclick = () => stepCap(50);
+    if (capResetBtn) {
+      capResetBtn.onclick = () => {
+        baseCap = lotsCap;
+        capInput.value = String(baseCap);
+        updateView();
+        persistSim();
+      };
+    }
+
+    presetBtns.forEach(btn => {
+      btn.onclick = () => {
+        occ = Number(btn.dataset.bePreset);
+        rangeEl.value = String(occ);
+        updateView();
+        persistSim();
+      };
+    });
+
+    updateView();
   };
 
-  ui.openModal("Simulador de Cenários & Break-Even", "", renderSim);
+  ui.openModal("Simulador de Cenários & Break-Even", "", mountSim);
 }
 
 // ==================== TAB 1: MULTI-SHEET SPREADSHEET ====================
@@ -2054,6 +2101,7 @@ function renderSheetsTab(body, proj, fin, activeWb, activeSh, ui) {
         <tbody id="finLedgerTbody"></tbody>
       </table>
     </div>
+    <div id="finLedgerPager"></div>
   `;
 
   body.querySelectorAll("[data-sh-pick]").forEach(btn => {
@@ -2121,8 +2169,11 @@ function renderSheetsTab(body, proj, fin, activeWb, activeSh, ui) {
       return String(a.date || "").localeCompare(String(b.date || "")) * mul;
     });
 
+    const paged = paginateItems(list, fPage, FIN_PAGE_SIZE);
+    fPage = paged.page;
+
     const tb = body.querySelector("#finLedgerTbody");
-    tb.innerHTML = list.map(x => {
+    tb.innerHTML = paged.items.map(x => {
       const amt = Number(x.amount || 0);
       const isReimb = isRowReimbursement(x);
       const evAmt = amt * (x.splitEvent ?? 1);
@@ -2222,6 +2273,25 @@ function renderSheetsTab(body, proj, fin, activeWb, activeSh, ui) {
         });
       };
     });
+    const pager = body.querySelector("#finLedgerPager");
+    if (pager) {
+      if (paged.totalPages > 1) {
+        pager.innerHTML = `
+          <div class="list-pagination-bar">
+            <span class="mono" style="font-size:11.5px;color:var(--muted);">Mostrando ${paged.startIndex + 1}–${paged.endIndex} de ${paged.total} lançamentos</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn btn-sm" id="finPagePrev" ${paged.page <= 1 ? "disabled" : ""}>← Anterior</button>
+              <span class="mono" style="font-size:11.5px;">Página ${paged.page}/${paged.totalPages}</span>
+              <button type="button" class="btn btn-sm" id="finPageNext" ${paged.page >= paged.totalPages ? "disabled" : ""}>Próxima →</button>
+            </div>
+          </div>
+        `;
+        pager.querySelector("#finPagePrev")?.addEventListener("click", () => { fPage = Math.max(1, fPage - 1); renderRows(); });
+        pager.querySelector("#finPageNext")?.addEventListener("click", () => { fPage = Math.min(paged.totalPages, fPage + 1); renderRows(); });
+      } else {
+        pager.innerHTML = "";
+      }
+    }
   };
 
   body.querySelectorAll("[data-donut-mode]").forEach(btn => {
@@ -2234,14 +2304,16 @@ function renderSheetsTab(body, proj, fin, activeWb, activeSh, ui) {
     btn.onclick = () => {
       const cat = btn.dataset.donutCat;
       fCatFilter = fCatFilter === cat ? "" : (cat === "Sem categoria" ? "" : cat);
+      fPage = 1;
       renderSheetsTab(body, proj, fin, activeWb, activeSh, ui);
     };
   });
-  body.querySelector("#finSearchInput").oninput = (e) => { fSearch = e.target.value; renderRows(); };
-  body.querySelector("#finCatSel").onchange = (e) => { fCatFilter = e.target.value; renderRows(); };
-  body.querySelector("#finPhaseSel").onchange = (e) => { fPhaseFilter = e.target.value; renderRows(); };
-  body.querySelector("#finMonthSel").onchange = (e) => { fMonthFilter = e.target.value; renderRows(); };
-  body.querySelector("#finTypeSel").onchange = (e) => { fTypeFilter = e.target.value; renderRows(); };
+  const debouncedFinRows = debounce(() => { fPage = 1; renderRows(); }, 140);
+  body.querySelector("#finSearchInput").oninput = (e) => { fSearch = e.target.value; debouncedFinRows(); };
+  body.querySelector("#finCatSel").onchange = (e) => { fCatFilter = e.target.value; fPage = 1; renderRows(); };
+  body.querySelector("#finPhaseSel").onchange = (e) => { fPhaseFilter = e.target.value; fPage = 1; renderRows(); };
+  body.querySelector("#finMonthSel").onchange = (e) => { fMonthFilter = e.target.value; fPage = 1; renderRows(); };
+  body.querySelector("#finTypeSel").onchange = (e) => { fTypeFilter = e.target.value; fPage = 1; renderRows(); };
   body.querySelectorAll("[data-fsort]").forEach(th => {
     th.onclick = () => {
       const col = th.dataset.fsort;
@@ -2578,8 +2650,12 @@ function renderProfitSplitTab(body, proj, fin, metrics, ui) {
 
 // ==================== TAB 4: TICKETS, SHOTGUN ANALYTICS & PROMOTERS ====================
 function renderTicketsTab(body, proj, fin, metrics, ui) {
-  const promoters = fin.promoters || [];
-  const lots = fin.lots || [];
+  ui = getUi(ui);
+  fin.promoters = normalizeFinancePromoters(fin.promoters);
+  fin.lots = normalizeFinanceLots(fin.lots);
+  const promoters = fin.promoters;
+  const lots = fin.lots;
+  const selectedLotIds = new Set();
   const totalSold = lots.reduce((a, l) => a + Number(l.sold || 0), 0);
   const totalCap = lots.reduce((a, l) => a + Number(l.capacity || 0), 0);
   const grossTickets = lots.reduce((a, l) => a + (Number(l.sold || 0) * Number(l.price || 0)), 0);
@@ -2629,22 +2705,25 @@ function renderTicketsTab(body, proj, fin, metrics, ui) {
 
     <div class="grid-2">
       <div class="card">
-        <h3>${svgIcon("megaphone", 15)} Promoters & Comissões <button type="button" class="btn btn-sm" id="btnAddProm">${svgIcon("plus", 12)} Promoter</button></h3>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h3 style="margin:0;">${svgIcon("megaphone", 15)} Promoters & Comissões</h3>
+          <button type="button" class="btn btn-sm" id="btnAddProm">${svgIcon("plus", 12)} Promoter</button>
+        </div>
         <div class="table-wrap table-scroll-wrap" style="border:none;">
-          <table style="min-width:460px;">
-            <thead><tr><th>Ativo</th><th>Promoter</th><th class="num">%</th><th class="num">Ing.</th><th class="num">Bruto</th><th class="num">Comissão</th><th></th></tr></thead>
+          <table style="width:100%;min-width:0;table-layout:auto;">
+            <thead><tr><th style="width:32px;padding:6px 4px;">Atv</th><th style="padding:6px 6px;">Promoter</th><th class="num" style="width:54px;padding:6px 4px;">%</th><th class="num" style="width:42px;padding:6px 4px;">Ing.</th><th class="num" style="padding:6px 4px;">Bruto</th><th class="num" style="padding:6px 4px;">Comissão</th><th style="width:62px;padding:6px 4px;"></th></tr></thead>
             <tbody>
-              ${promoters.map(p => `
+              ${promoters.map((p, idx) => `
                 <tr data-collab-id="prom-${esc(p.id)}">
-                  <td><input type="checkbox" ${p.active ? "checked" : ""} data-pact="${esc(p.id)}"></td>
-                  <td><strong>${esc(p.name)}</strong><div style="font-size:11px;color:var(--muted);">${esc(p.utm)}</div></td>
-                  <td class="num"><input type="number" value="${p.rate}" step="0.5" style="width:58px;padding:4px;text-align:right;" data-prate="${esc(p.id)}"></td>
-                  <td class="num">${p.tickets}</td>
-                  <td class="num mono c-pos">${fmtBRL(p.gross)}</td>
-                  <td class="num mono c-neg">${fmtBRL(p.active ? -(p.gross * (p.rate / 100)) : 0)}</td>
-                  <td style="white-space:nowrap;">
-                    <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:10px;display:inline-grid;" data-pedit="${esc(p.id)}" title="Editar">✎</button>
-                    <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:10px;display:inline-grid;" data-pdel="${esc(p.id)}" title="Excluir">✕</button>
+                  <td style="padding:6px 4px;"><input type="checkbox" ${p.active ? "checked" : ""} data-pact="${esc(p.id)}" data-pidx="${idx}"></td>
+                  <td style="padding:6px 6px;max-width:130px;overflow:hidden;text-overflow:ellipsis;"><strong>${esc(p.name)}</strong><div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;">${esc(p.utm)}</div></td>
+                  <td class="num" style="padding:6px 4px;"><input type="number" value="${Number(p.rate || 0)}" step="0.5" style="width:48px;padding:3px 4px;text-align:right;" data-prate="${esc(p.id)}" data-pidx="${idx}"></td>
+                  <td class="num" style="padding:6px 4px;">${Number(p.tickets || 0)}</td>
+                  <td class="num mono c-pos" style="padding:6px 4px;white-space:nowrap;">${fmtBRL(Number(p.gross || 0))}</td>
+                  <td class="num mono c-neg" style="padding:6px 4px;white-space:nowrap;">${fmtBRL(p.active ? -(Number(p.gross || 0) * (Number(p.rate || 0) / 100)) : 0)}</td>
+                  <td style="white-space:nowrap;padding:6px 4px;text-align:right;">
+                    <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:11px;display:inline-grid;" data-pedit="${esc(p.id)}" data-pidx="${idx}" title="Editar">${svgIcon("edit", 11)}</button>
+                    <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:11px;display:inline-grid;color:var(--danger);" data-pdel="${esc(p.id)}" data-pidx="${idx}" title="Excluir">${svgIcon("trash", 11)}</button>
                   </td>
                 </tr>
               `).join("") || `<tr><td colspan="7" style="text-align:center;color:var(--muted);">Nenhum promoter cadastrado.</td></tr>`}
@@ -2654,23 +2733,39 @@ function renderTicketsTab(body, proj, fin, metrics, ui) {
       </div>
 
       <div class="card">
-        <h3>${svgIcon("ticket", 15)} Lotes de Ingressos <button type="button" class="btn btn-sm" id="btnAddLot">${svgIcon("plus", 12)} Lote</button></h3>
-        ${lots.map(l => {
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <h3 style="margin:0;">${svgIcon("ticket", 15)} Lotes de Ingressos (${lots.length})</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <button type="button" class="btn btn-sm btn-neon" id="btnTicketsShotgun">${svgIcon("zap", 12)} Importar Shotgun</button>
+            <button type="button" class="btn btn-sm" id="btnAddLot">${svgIcon("plus", 12)} Lote</button>
+            ${lots.length ? `<button type="button" class="btn btn-sm btn-danger" id="btnDelSelectedLots" style="display:none;">${svgIcon("trash", 12)} Excluir (<span id="selLotsCount">0</span>)</button>` : ""}
+            ${lots.length > 1 ? `<button type="button" class="btn btn-sm btn-ghost" id="btnClearAllLots" title="Remover todos os lotes">${svgIcon("trash", 12)} Limpar</button>` : ""}
+          </div>
+        </div>
+        ${lots.map((l, idx) => {
           const cap = Number(l.capacity || 0);
-          const pct = cap > 0 ? Math.min(100, Math.round((Number(l.sold || 0) / cap) * 100)) : 0;
+          const sold = Number(l.sold || 0);
+          const price = Number(l.price || 0);
+          const pct = cap > 0 ? Math.min(100, Math.round((sold / cap) * 100)) : 0;
           return `
-          <div style="padding:9px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;">
+          <div class="lot-row-card" data-lot-id="${esc(l.id)}" style="padding:9px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-              <div><strong>${esc(l.title)}</strong><div style="font-size:11.5px;color:var(--muted);">${l.sold}${cap > 0 ? `/${cap} (${pct}%)` : ""} vendidos × ${fmtBRL(l.price)}</div></div>
-              <div style="display:flex;align-items:center;gap:6px;">
-                <strong class="mono c-pos">${fmtBRL(l.sold * l.price)}</strong>
-                <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:10px;" data-ledit="${esc(l.id)}" title="Editar">${svgIcon("edit", 11)}</button>
-                <button type="button" class="icon-btn" style="width:24px;height:24px;font-size:10px;" data-ldel="${esc(l.id)}" title="Excluir">${svgIcon("trash", 11)}</button>
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
+                <input type="checkbox" data-lsel="${esc(l.id)}" aria-label="Selecionar lote ${esc(l.title)}" style="flex-shrink:0;cursor:pointer;">
+                <div style="min-width:0;">
+                  <strong>${esc(l.title)}</strong>
+                  <div style="font-size:11.5px;color:var(--muted);">${sold}${cap > 0 ? `/${cap} (${pct}%)` : ""} vendidos × ${fmtBRL(price)}</div>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <strong class="mono c-pos">${fmtBRL(sold * price)}</strong>
+                <button type="button" class="icon-btn" style="width:28px;height:28px;" data-ledit="${esc(l.id)}" data-lidx="${idx}" title="Editar lote" aria-label="Editar lote ${esc(l.title)}">${svgIcon("edit", 12)}</button>
+                <button type="button" class="icon-btn" style="width:28px;height:28px;color:var(--danger);" data-ldel="${esc(l.id)}" data-lidx="${idx}" title="Excluir lote" aria-label="Excluir lote ${esc(l.title)}">${svgIcon("trash", 12)}</button>
               </div>
             </div>
             ${cap > 0 ? `<div class="progress-track" style="height:4px;margin-top:6px;"><div class="progress-fill" style="width:${pct}%;"></div></div>` : ""}
           </div>`;
-        }).join("") || `<div style="color:var(--muted);font-size:12.5px;">Nenhum lote cadastrado.</div>`}
+        }).join("") || `<div style="color:var(--muted);font-size:12.5px;padding:12px;border:1px dashed var(--border);border-radius:8px;text-align:center;">Nenhum lote cadastrado. Crie um lote manualmente ou clique em <strong>Importar Shotgun</strong>.</div>`}
       </div>
     </div>
   `;
@@ -2688,27 +2783,103 @@ function renderTicketsTab(body, proj, fin, metrics, ui) {
     store.save(true);
   });
 
+  const findPromoter = (el) => {
+    const id = String(el.dataset.pact || el.dataset.prate || el.dataset.pedit || el.dataset.pdel || "");
+    const idx = Number(el.dataset.pidx);
+    return promoters.find((x) => String(x.id) === id) || (Number.isInteger(idx) ? promoters[idx] : null);
+  };
+
+  const findLot = (el) => {
+    const id = String(el.dataset.ledit || el.dataset.ldel || "");
+    const idx = Number(el.dataset.lidx);
+    return lots.find((x) => String(x.id) === id) || (Number.isInteger(idx) ? lots[idx] : null);
+  };
+
   body.querySelector("#btnAddProm").onclick = () => openPromoterModal(ui, fin);
   body.querySelector("#btnAddLot").onclick = () => openLotModal(ui, fin);
-  body.querySelectorAll("[data-pact]").forEach(c => { c.onchange = () => { const p = promoters.find(x => x.id === c.dataset.pact); if (p) { p.active = c.checked; store.save(true); } }; });
-  body.querySelectorAll("[data-prate]").forEach(inp => { inp.onchange = () => { const p = promoters.find(x => x.id === inp.dataset.prate); if (p) { p.rate = parseFloat(inp.value) || 0; store.save(true); } }; });
-  body.querySelectorAll("[data-pedit]").forEach(b => { b.onclick = () => { const p = promoters.find(x => x.id === b.dataset.pedit); if (p) openPromoterModal(ui, fin, p); }; });
-  body.querySelectorAll("[data-pdel]").forEach(b => {
+  body.querySelector("#btnTicketsShotgun")?.addEventListener("click", () => openFinShotgunModal(proj, ui));
+
+  body.querySelectorAll("[data-pact]").forEach((c) => {
+    c.onchange = () => {
+      const p = findPromoter(c);
+      if (p) { p.active = c.checked; store.save(true); }
+    };
+  });
+  body.querySelectorAll("[data-prate]").forEach((inp) => {
+    inp.onchange = () => {
+      const p = findPromoter(inp);
+      if (p) { p.rate = parseFloat(inp.value) || 0; store.save(true); }
+    };
+  });
+  body.querySelectorAll("[data-pedit]").forEach((b) => {
     b.onclick = () => {
-      const p = promoters.find(x => x.id === b.dataset.pdel);
-      ui.confirmModal("Excluir Promoter?", `Remover "${p?.name || "promoter"}"?`, () => {
-        fin.promoters = promoters.filter(x => x.id !== b.dataset.pdel);
+      const p = findPromoter(b);
+      if (p) openPromoterModal(ui, fin, p);
+    };
+  });
+  body.querySelectorAll("[data-pdel]").forEach((b) => {
+    b.onclick = () => {
+      const p = findPromoter(b);
+      if (!p) return;
+      ui.confirmModal("Excluir Promoter?", `Remover "${p.name || "promoter"}"?`, () => {
+        fin.promoters = fin.promoters.filter((x) => x !== p && String(x.id) !== String(p.id));
         store.save(true);
+        ui.toast("Promoter excluído.");
       });
     };
   });
-  body.querySelectorAll("[data-ledit]").forEach(b => { b.onclick = () => { const l = lots.find(x => x.id === b.dataset.ledit); if (l) openLotModal(ui, fin, l); }; });
-  body.querySelectorAll("[data-ldel]").forEach(b => {
+
+  const btnDelSel = body.querySelector("#btnDelSelectedLots");
+  const selCountEl = body.querySelector("#selLotsCount");
+  const syncBulkBtn = () => {
+    if (!btnDelSel) return;
+    btnDelSel.style.display = selectedLotIds.size > 0 ? "inline-flex" : "none";
+    if (selCountEl) selCountEl.textContent = String(selectedLotIds.size);
+  };
+
+  body.querySelectorAll("[data-lsel]").forEach((cb) => {
+    cb.onchange = () => {
+      const id = String(cb.dataset.lsel || "");
+      if (cb.checked) selectedLotIds.add(id);
+      else selectedLotIds.delete(id);
+      syncBulkBtn();
+    };
+  });
+
+  btnDelSel?.addEventListener("click", () => {
+    const count = selectedLotIds.size;
+    if (!count) return;
+    ui.confirmModal("Excluir Lotes Selecionados?", `Remover permanentemente ${count} lote(s) selecionado(s)?`, () => {
+      fin.lots = fin.lots.filter((x) => !selectedLotIds.has(String(x.id)));
+      store.save(true);
+      ui.toast(`${count} lote(s) excluído(s).`);
+    });
+  });
+
+  body.querySelector("#btnClearAllLots")?.addEventListener("click", () => {
+    const count = fin.lots.length;
+    if (!count) return;
+    ui.confirmModal("Limpar Todos os Lotes?", `Remover todos os ${count} lote(s) de ingressos deste projeto?`, () => {
+      fin.lots = [];
+      store.save(true);
+      ui.toast("Todos os lotes foram removidos.");
+    });
+  });
+
+  body.querySelectorAll("[data-ledit]").forEach((b) => {
     b.onclick = () => {
-      const l = lots.find(x => x.id === b.dataset.ldel);
-      ui.confirmModal("Excluir Lote?", `Remover "${l?.title || "lote"}"?`, () => {
-        fin.lots = lots.filter(x => x.id !== b.dataset.ldel);
+      const l = findLot(b);
+      if (l) openLotModal(ui, fin, l);
+    };
+  });
+  body.querySelectorAll("[data-ldel]").forEach((b) => {
+    b.onclick = () => {
+      const l = findLot(b);
+      if (!l) return;
+      ui.confirmModal("Excluir Lote?", `Remover "${l.title || "lote"}"?`, () => {
+        fin.lots = fin.lots.filter((x) => x !== l && String(x.id) !== String(l.id));
         store.save(true);
+        ui.toast("Lote excluído.");
       });
     };
   });

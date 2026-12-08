@@ -37,11 +37,13 @@ async function exportTasksFile(proj, tasks, format, ui) {
     mime = "text/csv;charset=utf-8;";
     const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const rows = [
-      ["ID", "Titulo", "Status", "Prioridade", "Responsaveis", "Fases", "Prazo", "Tags", "Tempo(s)"].map(q).join(","),
+      ["ID", "Titulo", "Status", "Prioridade", "Responsaveis", "Fases", "Inicio", "Termino", "Tags", "Tempo(s)"].map(q).join(","),
       ...tasks.map(t => [
         t.id, t.title, t.done ? "Concluído" : (t.status || "todo"),
         t.priority || "Média", getOwners(t).join("; "), getPhases(t).join("; "),
-        t.dueDate || t.due || "", (t.tags || []).join("; "), Number(t.timeSpentSec || 0)
+        [t.startDate || "", t.startTime || ""].filter(Boolean).join(" "),
+        [t.dueDate || t.due || "", t.endTime || ""].filter(Boolean).join(" "),
+        (t.tags || []).join("; "), Number(t.timeSpentSec || 0)
       ].map(q).join(","))
     ];
     content = "\uFEFF" + rows.join("\r\n");
@@ -143,6 +145,65 @@ function prioClass(p) {
   if (p === "Alta") return "chip-warn";
   if (p === "Média") return "chip-blue";
   return "chip-purple";
+}
+
+function formatShortDateBR(ymd) {
+  const m = String(ymd || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return String(ymd || "");
+  return `${m[3]}/${m[2]}`;
+}
+
+export function formatTaskSchedule(t) {
+  if (!t) return "—";
+  const sd = t.startDate && /^\d{4}-\d{2}-\d{2}/.test(t.startDate) ? t.startDate.slice(0, 10) : "";
+  const st = t.startTime && /^\d{1,2}:\d{2}/.test(t.startTime) ? t.startTime.slice(0, 5) : "";
+  const ed = t.dueDate && /^\d{4}-\d{2}-\d{2}/.test(t.dueDate) ? t.dueDate.slice(0, 10) : "";
+  const et = t.endTime && /^\d{1,2}:\d{2}/.test(t.endTime) ? t.endTime.slice(0, 5) : "";
+
+  if (sd && ed) {
+    if (sd === ed) {
+      if (st && et) return `${formatShortDateBR(sd)} ${st}–${et}`;
+      if (st) return `${formatShortDateBR(sd)} ${st}`;
+      if (et) return `${formatShortDateBR(sd)} até ${et}`;
+      return formatShortDateBR(sd);
+    }
+    const left = `${formatShortDateBR(sd)}${st ? ` ${st}` : ""}`;
+    const right = `${formatShortDateBR(ed)}${et ? ` ${et}` : ""}`;
+    return `${left} → ${right}`;
+  }
+  if (sd) return `${formatShortDateBR(sd)}${st ? ` ${st}` : ""}`;
+  if (ed) return `${formatShortDateBR(ed)}${et ? ` ${et}` : (st ? ` ${st}` : "")}`;
+  return t.due || "—";
+}
+
+function computeScheduleSpanLabel(startDate, startTime, dueDate, endTime) {
+  const sDate = startDate || dueDate;
+  const eDate = dueDate || startDate;
+  if (!sDate || !eDate) return "";
+  if (!startTime && !endTime) {
+    const sDay = new Date(`${sDate}T00:00:00`).getTime();
+    const eDay = new Date(`${eDate}T00:00:00`).getTime();
+    if (!Number.isFinite(sDay) || !Number.isFinite(eDay)) return "";
+    if (eDay < sDay) return "Término antes do início";
+    const diffDays = Math.round((eDay - sDay) / 86400000);
+    if (diffDays === 0) return "Dia inteiro";
+    return `${diffDays + 1} dias`;
+  }
+  const sT = startTime || "00:00";
+  const eT = endTime || (startTime ? startTime : "23:59");
+  const sMs = new Date(`${sDate}T${sT}:00`).getTime();
+  const eMs = new Date(`${eDate}T${eT}:00`).getTime();
+  if (!Number.isFinite(sMs) || !Number.isFinite(eMs)) return "";
+  if (eMs < sMs) return "Término antes do início";
+  const diffMin = Math.round((eMs - sMs) / 60000);
+  if (diffMin === 0) return "";
+  if (diffMin < 60) return `${diffMin}min`;
+  const totalH = Math.floor(diffMin / 60);
+  const remM = diffMin % 60;
+  if (totalH < 24) return `${totalH}h${remM ? String(remM).padStart(2, "0") + "m" : ""}`;
+  const days = Math.floor(totalH / 24);
+  const remH = totalH % 24;
+  return `${days}d${remH ? ` ${remH}h` : ""}`;
 }
 
 function getOwners(t) {
@@ -392,7 +453,10 @@ export function openTaskModal(arg1 = null, arg2 = null, arg3 = {}) {
     phases: isEdit ? getPhases(existing) : [],
     priority: existing?.priority || "Média",
     status: existing?.status || (kanbanCols[0]?.id || "todo"),
+    startDate: existing?.startDate || "",
+    startTime: existing?.startTime || "",
     dueDate: existing?.dueDate || proj.date || "",
+    endTime: existing?.endTime || "",
     reminderMinutes: Number(existing?.reminderMinutes ?? 0),
     owners: initialOwners,
     tags: [...(existing?.tags || [])],
@@ -454,15 +518,12 @@ export function openTaskModal(arg1 = null, arg2 = null, arg3 = {}) {
         <input type="text" id="feTitle" data-mentions="1" value="${esc(state.title)}" placeholder="Ex: Confirmar rider técnico com @Locadora" data-collab-id="fe-title-${esc(existing?.id || "new")}">
       </div>
 
-      <div class="meta-compact-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+      <div class="meta-compact-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
         <div class="field"><label>Prioridade</label>
           <select id="fePrio">${["Crítica", "Alta", "Média", "Baixa"].map(p => `<option ${state.priority === p ? "selected" : ""}>${p}</option>`).join("")}</select>
         </div>
         <div class="field"><label>Coluna / Status</label>
           <select id="feStatus">${colsNow.map(c => `<option value="${esc(c.id)}" ${state.status === c.id ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>
-        </div>
-        <div class="field"><label>Prazo</label>
-          <input type="date" id="feDate" value="${esc(state.dueDate)}">
         </div>
         <div class="field"><label>Lembrete</label>
           <select id="feRem">
@@ -472,6 +533,32 @@ export function openTaskModal(arg1 = null, arg2 = null, arg3 = {}) {
             <option value="60" ${Number(state.reminderMinutes) === 60 ? "selected" : ""}>1 hora antes</option>
             <option value="1440" ${Number(state.reminderMinutes) === 1440 ? "selected" : ""}>1 dia antes</option>
           </select>
+        </div>
+      </div>
+
+      <div class="task-schedule-card">
+        <div class="task-schedule-head">
+          <span class="task-schedule-title">${svgIcon("calendar", 13)} Cronograma (Início & Término)</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="chip chip-cyan mono" id="feSchedDuration" style="${computeScheduleSpanLabel(state.startDate, state.startTime, state.dueDate, state.endTime) ? "" : "display:none;"}">${esc(computeScheduleSpanLabel(state.startDate, state.startTime, state.dueDate, state.endTime))}</span>
+            <button type="button" class="micro-btn" id="feClearTimes" title="Limpar horários">Limpar horas</button>
+          </div>
+        </div>
+        <div class="task-schedule-grid">
+          <div class="task-sched-col">
+            <span class="task-sched-label">Início</span>
+            <div class="task-dt-pair">
+              <input type="date" id="feStartDate" value="${esc(state.startDate || "")}" aria-label="Data de início">
+              <input type="time" id="feStartTime" value="${esc(state.startTime || "")}" aria-label="Hora de início">
+            </div>
+          </div>
+          <div class="task-sched-col">
+            <span class="task-sched-label">Término / Prazo</span>
+            <div class="task-dt-pair">
+              <input type="date" id="feDate" value="${esc(state.dueDate || "")}" aria-label="Data de término">
+              <input type="time" id="feEndTime" value="${esc(state.endTime || "")}" aria-label="Hora de término">
+            </div>
+          </div>
         </div>
       </div>
 
@@ -597,7 +684,47 @@ export function openTaskModal(arg1 = null, arg2 = null, arg3 = {}) {
     };
     body.querySelector("#fePrio").onchange = (e) => { state.priority = e.target.value; syncRemoteAndDraft(); };
     body.querySelector("#feStatus").onchange = (e) => { state.status = e.target.value; syncRemoteAndDraft(); };
-    body.querySelector("#feDate").onchange = (e) => { state.dueDate = e.target.value; syncRemoteAndDraft(); };
+    const updateScheduleChip = () => {
+      const chip = body.querySelector("#feSchedDuration");
+      if (!chip) return;
+      const lbl = computeScheduleSpanLabel(state.startDate, state.startTime, state.dueDate, state.endTime);
+      chip.textContent = lbl;
+      chip.style.display = lbl ? "" : "none";
+      chip.classList.toggle("chip-danger", lbl.includes("antes"));
+      chip.classList.toggle("chip-cyan", !lbl.includes("antes"));
+    };
+    body.querySelector("#feStartDate").onchange = (e) => {
+      state.startDate = e.target.value;
+      if (state.startDate && !state.dueDate) {
+        state.dueDate = state.startDate;
+        body.querySelector("#feDate").value = state.dueDate;
+      }
+      updateScheduleChip();
+      syncRemoteAndDraft();
+    };
+    body.querySelector("#feStartTime").onchange = (e) => {
+      state.startTime = e.target.value;
+      updateScheduleChip();
+      syncRemoteAndDraft();
+    };
+    body.querySelector("#feDate").onchange = (e) => {
+      state.dueDate = e.target.value;
+      updateScheduleChip();
+      syncRemoteAndDraft();
+    };
+    body.querySelector("#feEndTime").onchange = (e) => {
+      state.endTime = e.target.value;
+      updateScheduleChip();
+      syncRemoteAndDraft();
+    };
+    body.querySelector("#feClearTimes").onclick = () => {
+      state.startTime = "";
+      state.endTime = "";
+      body.querySelector("#feStartTime").value = "";
+      body.querySelector("#feEndTime").value = "";
+      updateScheduleChip();
+      syncRemoteAndDraft();
+    };
     body.querySelector("#feRem").onchange = (e) => { state.reminderMinutes = Number(e.target.value || 0); syncRemoteAndDraft(); };
 
     const addPhase = (val) => {
@@ -718,7 +845,10 @@ export function openTaskModal(arg1 = null, arg2 = null, arg3 = {}) {
         owners: ownersUniq,
         owner: ownersUniq.join(", "),
         due: state.dueDate || existing?.due || "Contínuo",
+        startDate: state.startDate || "",
+        startTime: state.startTime || "",
         dueDate: state.dueDate || "",
+        endTime: state.endTime || "",
         reminderMinutes: Number(state.reminderMinutes || 0),
         tags: [...new Set(state.tags)],
         blockedBy: [...new Set(state.blockedBy || [])],
@@ -1524,7 +1654,7 @@ function renderListView(container, proj, tasks, ui) {
           ${owners.slice(0, 2).map(o => `<span class="chip chip-cyan">${svgIcon("user", 11)} ${esc(o)}</span>`).join("")}
           <span class="chip ${prioClass(t.priority)}">${esc(t.priority)}</span>
           ${blockers.length ? `<span class="task-blocked-badge" title="Bloqueada por: ${esc(blockers.map(b => `${b.id} (${b.title})`).join(", "))}">${svgIcon("lock", 10)} Bloqueada (${blockers.length})</span>` : ""}
-          <span class="chip">${esc(t.due || "—")}</span>
+          <span class="chip task-sched-chip mono" title="Cronograma da tarefa">${svgIcon("clock", 11)} ${esc(formatTaskSchedule(t))}</span>
           <button type="button" class="task-timer-pill ${activeTimerTaskId === t.id ? "running" : ""}" data-act="timer-t" data-tid="${esc(t.id)}" data-timer-badge="${esc(t.id)}" title="Cronômetro: clique para iniciar/pausar">${svgIcon(activeTimerTaskId === t.id ? "stop" : "play", 10)} <span>${formatTimerSec(t.timeSpentSec || 0)}</span></button>
           ${Number(t.reminderMinutes) > 0 ? `<span class="chip chip-warn" title="Lembrete ativo">${svgIcon("bell", 11)}</span>` : ""}
           ${subs.length ? (() => {
@@ -1695,7 +1825,7 @@ export function renderKanbanView(container, proj, tasks, ui) {
                     })() : ""}
                     <div style="font-size:11px;color:var(--muted);display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
                       <div style="display:flex;align-items:center;gap:8px;">
-                        ${t.due ? `<span>${svgIcon("calendar", 11)} ${esc(t.due)}</span>` : ""}
+                        ${(t.startDate || t.dueDate || t.due) ? `<span>${svgIcon("calendar", 11)} ${esc(formatTaskSchedule(t))}</span>` : ""}
                         ${days > 0 ? `<span style="${days >= 3 ? "color:var(--neg);font-weight:700;" : "color:var(--warn);"}" title="Parado nesta coluna há ${days} dia(s)">${svgIcon("clock", 11)} ${days}d</span>` : ""}
                       </div>
                       <button type="button" class="task-timer-pill ${activeTimerTaskId === t.id ? "running" : ""}" data-ktimer="${esc(t.id)}" data-timer-badge="${esc(t.id)}" title="Cronômetro">${svgIcon(activeTimerTaskId === t.id ? "stop" : "play", 10)} <span>${formatTimerSec(t.timeSpentSec || 0)}</span></button>
@@ -1791,7 +1921,10 @@ export function renderGanttView(container, proj, tasks, ui) {
   const todayMs = new Date(`${todayLocalYMD()}T12:00:00`).getTime();
   const items = tasks.map(t => {
     const endMs = parseTaskGanttDate(t, proj.date);
-    const startMs = Math.min(endMs - 4 * 86400000, t.createdAt ? Math.min(t.createdAt, endMs - 86400000) : endMs - 4 * 86400000);
+    const hasStart = t.startDate && /^\d{4}-\d{2}-\d{2}/.test(t.startDate);
+    const startMs = hasStart
+      ? Math.min(endMs, new Date(`${t.startDate.slice(0, 10)}T${t.startTime || "09:00"}:00`).getTime())
+      : Math.min(endMs - 4 * 86400000, t.createdAt ? Math.min(t.createdAt, endMs - 86400000) : endMs - 4 * 86400000);
     return { task: t, startMs, endMs };
   }).sort((a, b) => a.endMs - b.endMs);
 

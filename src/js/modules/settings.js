@@ -9,12 +9,15 @@
  *  - Versões: On-demand GitHub Releases viewer with sanitized Markdown & cancellable asset downloads
  */
 import { store, DEFAULT_STAGEOS_AGENT_PROFILE } from "../store.js";
-import { esc, renderSafeMarkdown } from "../utils/helpers.js";
+import { esc, renderSafeMarkdown, downloadJsonFile } from "../utils/helpers.js";
 import { svgIcon, hasIcon } from "../utils/icons.js";
 import { fetchShotgunEvents, syncShotgunToProject } from "../utils/shotgun.js";
 import { MODULE_CATALOG, COLOR_PRESETS } from "../templates.js";
 import { collab } from "../collab.js";
 import { buildJoinLink } from "../rooms.js";
+import { formatBytes } from "../utils/storage-engine.js";
+import { errorLog } from "../utils/error-boundary.js";
+import { pwaManager } from "../utils/pwa-manager.js";
 
 let activeSettingsTab = "geral";
 let selectedAgentProfileId = null;
@@ -362,58 +365,6 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
               </p>
             </div>
 
-            <!-- Acesso Externo (navegador / celular) -->
-            <div class="card" id="externalAccessCard" style="grid-column:1 / -1;">
-              <h3>
-                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("globe", 15)} Acesso Externo (navegador / celular)</span>
-                <span class="chip ${externalAccessState.running ? "chip-cyan" : ""}" id="extStatusBadge">
-                  <span style="width:7px;height:7px;border-radius:50%;background:${externalAccessState.running ? "#22c55e" : "#64748b"};display:inline-block;"></span>
-                  ${externalAccessState.running ? "Online" : "Offline"}
-                </span>
-              </h3>
-              <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
-                Um único servidor (porta 8787) serve o app, o tempo real e os arquivos. O celular entra pelo link público do Cloudflared ou pela rede local, com layout mobile e login próprio.
-              </p>
-              <div class="toolbar-group" style="margin-bottom:10px;flex-wrap:wrap;">
-                <button type="button" class="btn ${externalAccessState.running ? "btn-danger" : "btn-neon"} btn-sm" id="btnToggleExternalAccess">
-                  ${externalAccessState.running ? `${svgIcon("stop", 13)} Desligar Acesso Externo` : `${svgIcon("play", 13)} Ligar Acesso Externo`}
-                </button>
-                <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshExternalStatus">${svgIcon("refresh", 13)} Atualizar</button>
-              </div>
-              <div id="extAccessDetails"></div>
-
-              <div class="section-micro" style="margin-top:12px;"><span>GOOGLE DRIVE (BACKUP OPCIONAL)</span></div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px;">
-                <span id="driveStatusText">Verificando…</span>
-                <button type="button" class="btn btn-sm btn-ghost" id="btnDriveConnect">Conectar Google Drive</button>
-              </div>
-              <div class="grid-2" style="gap:8px;margin-bottom:7px;">
-                <div class="field"><label>Client ID (Google Cloud)</label><input type="text" id="driveClientId" placeholder="...apps.googleusercontent.com" autocomplete="off"></div>
-                <div class="field"><label>Client Secret (opcional p/ app desktop)</label><input type="password" id="driveClientSecret" placeholder="••••" autocomplete="off"></div>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-                <span style="font-size:10.5px;color:var(--muted);">Redirect: <span class="mono">http://127.0.0.1:4788/oauth2/callback</span> • escopo drive.file</span>
-                <button type="button" class="btn btn-sm" id="btnDriveSaveConfig">Salvar credenciais</button>
-              </div>
-
-              <div class="section-micro" style="margin-top:12px;"><span>CONTAS DE ACESSO (LOGIN NO NAVEGADOR)</span></div>
-              <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">
-                O link de convite já autentica. As contas servem para entrar sem link (ex.: atalho no celular).
-              </div>
-              <div id="extUsersList" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;"></div>
-              <div class="grid-2" style="gap:8px;">
-                <div class="field"><label>Usuário</label><input type="text" id="extNewUser" placeholder="ex: equipe" autocomplete="off"></div>
-                <div class="field"><label>Senha (mín. 6)</label><input type="password" id="extNewPass" placeholder="••••••" autocomplete="new-password"></div>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-                <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;">
-                  <input type="checkbox" id="setSeparatePassword" ${settings.separateRoomPassword ? "checked" : ""}>
-                  Senha da sala separada do link (não incluir no link)
-                </label>
-                <button type="button" class="btn btn-sm btn-neon" id="btnExtCreateUser">${svgIcon("plus", 12)} Criar conta</button>
-              </div>
-            </div>
-
             <!-- Aparência, Presets de Cores, Zoom, Tela & Lembretes -->
             <div class="card">
               <h3 style="justify-content:flex-start;">${svgIcon("palette", 15)} Aparência, Cores, Fonte &amp; Lembretes</h3>
@@ -487,6 +438,58 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
               </div>
             </div>
 
+            <!-- Acesso Externo (navegador / celular) -->
+            <div class="card" id="externalAccessCard" style="grid-column:1 / -1;">
+              <h3>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("globe", 15)} Acesso Externo (navegador / celular)</span>
+                <span class="chip ${externalAccessState.running ? "chip-cyan" : ""}" id="extStatusBadge">
+                  <span style="width:7px;height:7px;border-radius:50%;background:${externalAccessState.running ? "#22c55e" : "#64748b"};display:inline-block;"></span>
+                  ${externalAccessState.running ? "Online" : "Offline"}
+                </span>
+              </h3>
+              <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+                Um único servidor (porta 8787) serve o app, o tempo real e os arquivos. O celular entra pelo link público do Cloudflared ou pela rede local, com layout mobile e login próprio.
+              </p>
+              <div class="toolbar-group" style="margin-bottom:10px;flex-wrap:wrap;">
+                <button type="button" class="btn ${externalAccessState.running ? "btn-danger" : "btn-neon"} btn-sm" id="btnToggleExternalAccess">
+                  ${externalAccessState.running ? `${svgIcon("stop", 13)} Desligar Acesso Externo` : `${svgIcon("play", 13)} Ligar Acesso Externo`}
+                </button>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnRefreshExternalStatus">${svgIcon("refresh", 13)} Atualizar</button>
+              </div>
+              <div id="extAccessDetails"></div>
+
+              <div class="section-micro" style="margin-top:12px;"><span>GOOGLE DRIVE (BACKUP OPCIONAL)</span></div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:7px;font-size:12px;">
+                <span id="driveStatusText">Verificando…</span>
+                <button type="button" class="btn btn-sm btn-ghost" id="btnDriveConnect">Conectar Google Drive</button>
+              </div>
+              <div class="grid-2" style="gap:8px;margin-bottom:7px;">
+                <div class="field"><label>Client ID (Google Cloud)</label><input type="text" id="driveClientId" placeholder="...apps.googleusercontent.com" autocomplete="off"></div>
+                <div class="field"><label>Client Secret (opcional p/ app desktop)</label><input type="password" id="driveClientSecret" placeholder="••••" autocomplete="off"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                <span style="font-size:10.5px;color:var(--muted);">Redirect: <span class="mono">http://127.0.0.1:4788/oauth2/callback</span> • escopo drive.file</span>
+                <button type="button" class="btn btn-sm" id="btnDriveSaveConfig">Salvar credenciais</button>
+              </div>
+
+              <div class="section-micro" style="margin-top:12px;"><span>CONTAS DE ACESSO (LOGIN NO NAVEGADOR)</span></div>
+              <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px;">
+                O link de convite já autentica. As contas servem para entrar sem link (ex.: atalho no celular).
+              </div>
+              <div id="extUsersList" style="display:flex;flex-direction:column;gap:5px;margin-bottom:8px;"></div>
+              <div class="grid-2" style="gap:8px;">
+                <div class="field"><label>Usuário</label><input type="text" id="extNewUser" placeholder="ex: equipe" autocomplete="off"></div>
+                <div class="field"><label>Senha (mín. 6)</label><input type="password" id="extNewPass" placeholder="••••••" autocomplete="new-password"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <label style="display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer;">
+                  <input type="checkbox" id="setSeparatePassword" ${settings.separateRoomPassword ? "checked" : ""}>
+                  Senha da sala separada do link (não incluir no link)
+                </label>
+                <button type="button" class="btn btn-sm btn-neon" id="btnExtCreateUser">${svgIcon("plus", 12)} Criar conta</button>
+              </div>
+            </div>
+
             <!-- Integração Shotgun Smartboard API -->
             <div class="card" style="grid-column:1 / -1;">
               <h3>
@@ -505,8 +508,8 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
                   </div>
                 </div>
                 <div class="field">
-                  <label>Shotgun Organizer ID</label>
-                  <input type="text" id="setShotgunOrg" value="${esc(settings.shotgunOrganizerId || "262145")}" placeholder="Ex: 262145">
+                  <label>Shotgun Organizer ID (opcional se JWT)</label>
+                  <input type="text" id="setShotgunOrg" value="${esc(settings.shotgunOrganizerId || "")}" placeholder="Ex: 262145">
                 </div>
               </div>
               <div class="toolbar-group">
@@ -665,15 +668,27 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
                 </div>
               </div>
               <div id="autoBackupList" style="display:flex;flex-direction:column;gap:5px;max-height:170px;overflow-y:auto;"></div>
+
+              <div class="section-micro" style="margin-top:14px;"><span>COFRE DE SNAPSHOTS VERSIONADOS (INDEXEDDB)</span></div>
+              <p style="color:var(--muted);font-size:12px;margin:0 0 8px;">
+                Snapshots automáticos são criados antes de importações em massa e restaurações. Você também pode criar pontos manuais a qualquer momento.
+              </p>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+                <input type="text" id="snapLabelInput" placeholder="Nome do ponto de restauração (opcional)..." style="flex:1;min-width:180px;">
+                <button type="button" class="btn btn-sm btn-neon" id="btnCreateSnapshot">${svgIcon("save", 13)} Criar Snapshot</button>
+              </div>
+              <div id="snapshotVaultList" style="display:flex;flex-direction:column;gap:6px;max-height:190px;overflow-y:auto;"></div>
             </div>
 
             <!-- Diagnóstico & Saúde do Sistema -->
             <div class="card" style="grid-column:1 / -1;" id="systemDiagCard">
               <h3>
-                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("heart-pulse", 15)} Diagnóstico &amp; Saúde do Sistema</span>
+                <span style="display:inline-flex;align-items:center;gap:7px;">${svgIcon("heart-pulse", 15)} Diagnóstico, Armazenamento &amp; Modo Offline (PWA)</span>
                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-neon" id="btnInstallPwaSettings">${svgIcon("download", 13)} Instalar App (PWA)</button>
+                  <button type="button" class="btn btn-sm" id="btnExportDiagnostics">${svgIcon("file-text", 13)} Exportar Diagnóstico</button>
                   <button type="button" class="btn btn-sm" id="btnPingAgentApi">${svgIcon("refresh", 13)} Testar Agent HTTP API</button>
-                  <button type="button" class="btn btn-sm btn-danger" id="btnCleanNotifAndTrash">${svgIcon("trash", 13)} Limpar Notificações Lidas &amp; Esvaziar Lixeira</button>
+                  <button type="button" class="btn btn-sm btn-danger" id="btnCleanNotifAndTrash">${svgIcon("trash", 13)} Limpar Lidas &amp; Lixeira</button>
                 </div>
               </h3>
               <div id="systemDiagBody"></div>
@@ -1749,8 +1764,8 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
     sgSyncBtn.onclick = async () => {
       const apiKey = (settings.shotgunApiKey || "").trim();
       const orgId = (settings.shotgunOrganizerId || "").trim();
-      if (!apiKey || !orgId) {
-        return ui.toast("Informe a Shotgun API Key e o Organizer ID.");
+      if (!apiKey) {
+        return ui.toast("Informe a Shotgun API Key.");
       }
       sgSyncBtn.disabled = true;
       if (sgStatus) sgStatus.textContent = "Consultando eventos na Shotgun...";
@@ -1787,8 +1802,15 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
               btn.textContent = "Sincronizando...";
               try {
                 const syncRes = await syncShotgunToProject(proj, apiKey, orgId, btn.dataset.sgSyncEv);
+                if (!syncRes?.ok) {
+                  ui.toast(syncRes?.error || "Erro ao sincronizar evento Shotgun.");
+                  return;
+                }
                 store.save(true);
-                ui.toast(syncRes?.summary || "Evento Shotgun sincronizado com o projeto!");
+                const sm = syncRes.summary || {};
+                const lotsCount = (sm.lotsAdded || 0) + (sm.lotsUpdated || 0);
+                const promCount = (sm.promotersAdded || 0) + (sm.promotersUpdated || 0);
+                ui.toast(`Shotgun sincronizado: ${lotsCount} lote(s), ${promCount} promoter(s), +${sm.salesAdded || 0} vendas!`);
               } catch (err) {
                 ui.toast(`Erro ao sincronizar: ${err.message}`);
               } finally {
@@ -2090,8 +2112,50 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
     const applyImport = (rawText) => {
       try {
         const parsed = JSON.parse(rawText);
-        if (store.replaceState(parsed, true)) ui.toast("Banco de dados importado!");
-        else ui.toast("Arquivo JSON inválido para o STAGE//OS.");
+        const validation = store.validateBackup(parsed);
+        if (!validation.valid) {
+          ui.toast(validation.errors[0] || "Arquivo JSON inválido para o STAGE//OS.");
+          return;
+        }
+        const s = validation.summary;
+        ui.openModal("Confirmar Restauração de Backup", `
+          <div class="info-banner" style="margin-bottom:12px;">
+            Um <strong>snapshot automático de segurança</strong> do projeto ativo será salvo no Cofre IndexedDB antes de aplicar esta restauração.
+          </div>
+          <div class="kpi-grid" style="margin-bottom:12px;">
+            <div class="kpi"><div class="kpi-label">Projetos</div><div class="kpi-val mono">${s.projectCount}</div></div>
+            <div class="kpi"><div class="kpi-label">Tarefas</div><div class="kpi-val mono">${s.totalTasks}</div></div>
+            <div class="kpi"><div class="kpi-label">Financeiro</div><div class="kpi-val mono">${s.totalLedger}</div></div>
+            <div class="kpi"><div class="kpi-label">CRM / Marcos</div><div class="kpi-val mono">${s.totalCrm} / ${s.totalCalendar}</div></div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+            <strong>Projetos encontrados:</strong> ${esc(s.projectNames.join(", "))} (${esc(formatBytes(s.bytes))})
+          </div>
+          ${validation.warnings.length ? `
+            <div style="padding:8px 10px;border-radius:8px;background:rgba(217,119,6,0.14);border:1px solid rgba(217,119,6,0.35);font-size:12px;margin-bottom:12px;">
+              ${validation.warnings.map(w => `<div>• ${esc(w)}</div>`).join("")}
+            </div>
+          ` : ""}
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn btn-ghost btn-sm" id="impCancel">Cancelar</button>
+            <button type="button" class="btn btn-neon btn-sm" id="impConfirm">Restaurar Backup</button>
+          </div>
+        `, (body) => {
+          body.querySelector("#impCancel").onclick = () => ui.closeModal();
+          body.querySelector("#impConfirm").onclick = async () => {
+            await store.createSnapshot("Backup automático pré-importação JSON", "auto");
+            const payloadToApply = validation.mode === "workspace"
+              ? parsed
+              : { ...store.state, projects: [...validation.projects, ...(store.state.projects || []).filter(p => !validation.projects.some(np => np.id === p.id))], activeProjectId: validation.projects[0]?.id || store.state.activeProjectId };
+            if (store.replaceState(payloadToApply, true)) {
+              await store.flushPersist();
+              ui.closeModal();
+              ui.toast(`Backup restaurado (${s.projectCount} projeto(s))!`);
+            } else {
+              ui.toast("Não foi possível restaurar o backup.");
+            }
+          };
+        });
       } catch (err) {
         ui.toast(`Erro ao ler JSON: ${err.message}`);
       }
@@ -2113,27 +2177,85 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
     }
   };
   root.querySelector("#btnResetDb").onclick = () => {
-    ui.confirmModal("Zerar Aplicativo?", "Todos os projetos locais serão removidos e o app ficará zerado.", () => {
+    ui.confirmModal("Zerar Aplicativo?", "Todos os projetos locais serão removidos e o app ficará zerado.", async () => {
+      await store.createSnapshot("Backup automático pré-reset", "auto");
       store.resetAll();
-      ui.toast("Aplicativo zerado!");
+      ui.toast("Aplicativo zerado! (Snapshot de segurança salvo no cofre local)");
     });
   };
+
+  // ==================== COFRE DE SNAPSHOTS (INDEXEDDB) ====================
+  const renderSnapshotVault = async () => {
+    const listEl = root.querySelector("#snapshotVaultList");
+    if (!listEl) return;
+    const snaps = await store.listSnapshots(null);
+    if (!snaps.length) {
+      listEl.innerHTML = `<div style="font-size:12px;color:var(--muted);padding:8px 10px;border:1px dashed var(--border);border-radius:8px;">Nenhum snapshot salvo ainda. Clique em "Criar Snapshot" para registrar um ponto de restauração instantâneo.</div>`;
+      return;
+    }
+    listEl.innerHTML = snaps.slice(0, 18).map((sn) => `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${esc(sn.label)}
+            <span class="chip ${sn.kind === "manual" ? "chip-cyan" : ""}" style="font-size:10px;margin-left:4px;">${sn.kind === "manual" ? "Manual" : "Auto"}</span>
+          </div>
+          <div class="mono" style="font-size:11px;color:var(--muted);">
+            ${esc(sn.projectName)} • ${esc(new Date(sn.createdAt).toLocaleString("pt-BR"))} • ${esc(formatBytes(sn.bytes))}
+          </div>
+        </div>
+        <div style="display:flex;gap:5px;flex-shrink:0;">
+          <button type="button" class="btn btn-sm btn-ghost" data-snap-restore="${esc(sn.id)}">Restaurar</button>
+          <button type="button" class="btn btn-sm btn-danger" data-snap-del="${esc(sn.id)}" aria-label="Excluir snapshot">${svgIcon("trash", 12)}</button>
+        </div>
+      </div>
+    `).join("");
+
+    listEl.querySelectorAll("[data-snap-restore]").forEach((btn) => {
+      btn.onclick = () => {
+        const sid = btn.dataset.snapRestore;
+        ui.confirmModal("Restaurar Snapshot?", "Um backup automático do estado atual será criado antes da restauração. Deseja continuar?", async () => {
+          const res = await store.restoreSnapshot(sid);
+          if (res.ok) {
+            ui.toast(`Snapshot "${res.label}" restaurado com sucesso!`);
+            void renderSnapshotVault();
+          } else {
+            ui.toast(res.reason || "Erro ao restaurar snapshot.");
+          }
+        });
+      };
+    });
+    listEl.querySelectorAll("[data-snap-del]").forEach((btn) => {
+      btn.onclick = async () => {
+        await store.deleteSnapshot(btn.dataset.snapDel);
+        ui.toast("Snapshot removido.");
+        void renderSnapshotVault();
+      };
+    });
+  };
+  void renderSnapshotVault();
+
+  root.querySelector("#btnCreateSnapshot")?.addEventListener("click", async () => {
+    const inp = root.querySelector("#snapLabelInput");
+    const label = String(inp?.value || "").trim() || `Ponto Manual (${new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})`;
+    const created = await store.createSnapshot(label, "manual");
+    if (created) {
+      if (inp) inp.value = "";
+      ui.toast(`Snapshot "${label}" salvo no cofre IndexedDB!`);
+      void renderSnapshotVault();
+    } else {
+      ui.toast("Crie ou selecione um projeto ativo para gerar snapshot.");
+    }
+  });
 
   // ==================== DIAGNÓSTICO & SAÚDE DO SISTEMA ====================
   const renderSystemDiagnostics = (apiStatusText = "Não verificado") => {
     const body = root.querySelector("#systemDiagBody");
     if (!body) return;
-    let lsBytes = 0;
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        lsBytes += (k?.length || 0) + (localStorage.getItem(k)?.length || 0);
-      }
-      lsBytes *= 2; // UTF-16 approx
-    } catch (_) {}
-    const lsKb = (lsBytes / 1024).toFixed(1);
-    const lsPct = Math.min(100, Math.round((lsBytes / (5 * 1024 * 1024)) * 100));
-
+    const health = store.getStorageHealth();
+    const pwaState = pwaManager.getState();
+    const fsInfo = health.activeProjectFirestore;
+    const fsColor = fsInfo?.status === "critical" ? "#dc2626" : (fsInfo?.status === "warning" ? "#d97706" : "#16a34a");
     const projects = store.state.projects || [];
     const totalTasks = projects.reduce((s, p) => s + (p.tasks?.length || 0), 0);
     const totalCrm = projects.reduce((s, p) => s + (p.crm?.length || 0), 0);
@@ -2141,18 +2263,75 @@ export function renderSettings(root, ui, appInfo, updaterState = {}) {
     const totalTrash = projects.reduce((s, p) => s + (p.trash?.length || 0), 0);
     const totalNotifs = (store.state.notifications || []).length;
     const readNotifs = (store.state.notifications || []).filter(n => n.read).length;
+    const errCount = errorLog.list().length;
     const agentApiUrl = appInfo?.agentApiUrl || "http://127.0.0.1:4789";
 
+    const installBtn = root.querySelector("#btnInstallPwaSettings");
+    if (installBtn) {
+      if (pwaState.isInstalled) {
+        installBtn.textContent = "App Instalado";
+        installBtn.disabled = true;
+      } else {
+        installBtn.disabled = false;
+      }
+    }
+
     body.innerHTML = `
-      <div class="kpi-grid" style="margin-bottom:10px;">
-        <div class="kpi"><div class="kpi-label">LocalStorage</div><div class="kpi-val">${esc(lsKb)} KB</div><div class="kpi-sub">${lsPct}% de ~5 MB</div></div>
-        <div class="kpi"><div class="kpi-label">Projetos / Tarefas</div><div class="kpi-val">${projects.length} / ${totalTasks}</div><div class="kpi-sub">${totalCrm} CRM • ${totalFin} Fin.</div></div>
-        <div class="kpi"><div class="kpi-label">Lixeira / Notificações</div><div class="kpi-val">${totalTrash} / ${totalNotifs}</div><div class="kpi-sub">${readNotifs} notificação(ões) lida(s)</div></div>
-        <div class="kpi"><div class="kpi-label">Agent HTTP API</div><div class="kpi-val" style="font-size:14px;">${esc(apiStatusText)}</div><div class="kpi-sub mono">${esc(agentApiUrl)}</div></div>
+      <div class="kpi-grid" style="margin-bottom:10px;font-variant-numeric:tabular-nums;">
+        <div class="kpi">
+          <div class="kpi-label">Motor Local (Híbrido)</div>
+          <div class="kpi-val mono">${esc(formatBytes(health.workspaceBytes))}</div>
+          <div class="kpi-sub">${health.indexedDbSupported ? "IndexedDB ativo" : "Somente localStorage"}${health.quotaFallbackActive ? " (modo grande)" : ""}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Payload Nuvem (Limite 1 MB)</div>
+          <div class="kpi-val mono" style="color:${fsColor};">${fsInfo ? `${fsInfo.percent}%` : "—"}</div>
+          <div class="kpi-sub mono">${fsInfo ? `${esc(fsInfo.formatted)} / 1.00 MB` : "Sem projeto ativo"}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Conectividade &amp; PWA</div>
+          <div class="kpi-val" style="font-size:15px;color:${pwaState.isOnline ? "#16a34a" : "#d97706"};">${pwaState.isOnline ? "Online" : "Offline"}</div>
+          <div class="kpi-sub">${pwaState.swRegistered ? "Cache Offline (SW) ativo" : "Cache padrão"}${pwaState.pendingSyncCount ? ` • ${pwaState.pendingSyncCount} pendente(s)` : ""}</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Registros &amp; Memória Undo</div>
+          <div class="kpi-val mono">${projects.length} / ${totalTasks}</div>
+          <div class="kpi-sub">${totalCrm} CRM • ${totalFin} Fin. • Undo: ${health.undoStats.undoCount} (${esc(formatBytes(health.undoStats.bytes))})</div>
+        </div>
+      </div>
+      ${fsInfo ? `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin-bottom:4px;">
+            <span>Uso do documento na nuvem (projeto ativo)</span>
+            <span class="mono">${esc(fsInfo.formatted)} (${fsInfo.percent}%)</span>
+          </div>
+          <div style="height:6px;border-radius:999px;background:rgba(255,255,255,0.08);overflow:hidden;">
+            <div style="height:100%;width:${Math.max(2, fsInfo.percent)}%;background:${fsColor};transition:width 0.2s ease;"></div>
+          </div>
+        </div>
+      ` : ""}
+      <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:11.5px;color:var(--muted);">
+        <span>Lixeira: <strong class="mono">${totalTrash}</strong> • Notificações: <strong class="mono">${totalNotifs}</strong> (${readNotifs} lidas) • Erros capturados na sessão: <strong class="mono">${errCount}</strong></span>
+        <span>Agent API: <strong class="mono">${esc(apiStatusText)}</strong> (${esc(agentApiUrl)})</span>
       </div>
     `;
   };
   renderSystemDiagnostics();
+
+  root.querySelector("#btnInstallPwaSettings")?.addEventListener("click", () => {
+    void pwaManager.promptInstall();
+  });
+
+  root.querySelector("#btnExportDiagnostics")?.addEventListener("click", () => {
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const report = errorLog.toReportJson({
+      version: appInfo?.version || "1.2.7",
+      storage: store.getStorageHealth(),
+      pwa: pwaManager.getState()
+    });
+    downloadJsonFile(`stageos-diagnostico-${stamp}.json`, report);
+    ui.toast("Relatório de diagnóstico exportado.");
+  });
 
   root.querySelector("#btnPingAgentApi")?.addEventListener("click", async () => {
     const url = appInfo?.agentApiUrl || "http://127.0.0.1:4789";

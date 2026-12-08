@@ -1,5 +1,10 @@
 import { store } from "../store.js";
-import { esc, uid } from "../utils/helpers.js";
+import { esc, uid, getSharedUi as getUi, htmlToPlainText, debounce, paginateItems } from "../utils/helpers.js";
+import {
+  parseDelimited as parseDelimitedText,
+  parseSpreadsheetXmlOrHtml,
+  parseXlsxBuffer
+} from "../utils/spreadsheet.js";
 import { svgIcon } from "../utils/icons.js";
 import { mountRichTextEditor, renderRichHtml } from "../utils/richtext.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
@@ -28,6 +33,8 @@ let cCat = "";
 let cStatus = "";
 let cOnlyVip = false;
 let cView = "cards"; // "cards" | "list" | "table" | "pipeline"
+let cPage = 1;
+const CRM_PAGE_SIZE = 60;
 const selectedCrmIds = new Set();
 
 function renderFollowUpBadge(ymd) {
@@ -45,10 +52,6 @@ export function setCrmSearchFilter(query) {
     inp.value = cSearch;
     inp.dispatchEvent(new Event("input", { bubbles: true }));
   }
-}
-
-function getUi(ui) {
-  return ui && typeof ui.toast === "function" ? ui : window.stageUi;
 }
 
 function ensureCrmConfig(proj) {
@@ -120,17 +123,6 @@ function buildHandleUrl(raw, baseUrl, keepAt = false) {
   if (/^[a-z0-9.-]+\.[a-z]{2,}\//i.test(trimmed)) return sanitizeExternalUrl(trimmed);
   const clean = trimmed.replace(/^@+/, "");
   return `${baseUrl}${keepAt ? "@" : ""}${encodeURIComponent(clean)}`;
-}
-
-function htmlToPlainText(raw) {
-  const str = String(raw || "");
-  if (!str) return "";
-  if (!/[<&]/.test(str)) return str;
-  const div = document.createElement("div");
-  div.innerHTML = str
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, "\n");
-  return (div.textContent || div.innerText || "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function statusChipClass(status) {
@@ -975,245 +967,7 @@ function exportCrmCsv(proj, ui, subset = null) {
   ui.toast(`${contacts.length} contato(s) exportado(s) para CSV (Excel)!`);
 }
 
-function detectDelimiter(text) {
-  const firstLines = text.split(/\r?\n/).filter(l => l.trim()).slice(0, 5);
-  const sample = firstLines[0] || "";
-  const counts = { "\t": 0, ";": 0, ",": 0 };
-  let inQuotes = false;
-  for (let i = 0; i < sample.length; i++) {
-    const ch = sample[i];
-    if (ch === '"') inQuotes = !inQuotes;
-    else if (!inQuotes && counts[ch] !== undefined) counts[ch]++;
-  }
-  if (counts["\t"] > 0 && counts["\t"] >= counts[";"] && counts["\t"] >= counts[","]) return "\t";
-  if (counts[";"] >= counts[","] && counts[";"] > 0) return ";";
-  return ",";
-}
-
-function parseDelimitedText(rawText) {
-  const text = String(rawText || "").replace(/^\uFEFF/, "");
-  const delimiter = detectDelimiter(text);
-  const rows = [];
-  let row = [];
-  let field = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === delimiter) {
-      row.push(field.trim());
-      field = "";
-    } else if (ch === "\r" || ch === "\n") {
-      if (ch === "\r" && text[i + 1] === "\n") i++;
-      row.push(field.trim());
-      if (row.some(cell => cell !== "")) rows.push(row);
-      row = [];
-      field = "";
-    } else {
-      field += ch;
-    }
-  }
-  row.push(field.trim());
-  if (row.some(cell => cell !== "")) rows.push(row);
-
-  const delimLabel = delimiter === "\t" ? "TAB (TSV)" : (delimiter === ";" ? "Ponto-e-vírgula (;)" : "Vírgula (,)");
-  return { rows, formatLabel: `CSV/TSV • ${delimLabel}` };
-}
-
-function parseSpreadsheetXmlOrHtml(rawText) {
-  const text = String(rawText || "").replace(/^\uFEFF/, "").trim();
-  const parser = new DOMParser();
-
-  // Excel 2003 SpreadsheetML (.xml / .xls)
-  if (/<\s*(?:ss:)?Workbook\b|<\s*Worksheet\b/i.test(text)) {
-    const doc = parser.parseFromString(text, "application/xml");
-    const xmlRows = Array.from(doc.getElementsByTagName("*")).filter(el => el.localName === "Row");
-    const rows = [];
-    for (const rEl of xmlRows) {
-      const cells = Array.from(rEl.children).filter(el => el.localName === "Cell");
-      const out = [];
-      let colIdx = 0;
-      for (const cEl of cells) {
-        const idxAttr = cEl.getAttribute("ss:Index") || cEl.getAttribute("Index");
-        if (idxAttr) colIdx = Math.max(0, parseInt(idxAttr, 10) - 1);
-        const dataEl = Array.from(cEl.children).find(el => el.localName === "Data");
-        out[colIdx] = (dataEl ? dataEl.textContent : cEl.textContent || "").trim();
-        colIdx++;
-      }
-      if (out.some(v => v)) rows.push(out);
-    }
-    return { rows, formatLabel: "Excel XML (SpreadsheetML)" };
-  }
-
-  // HTML table saved as .xls
-  if (/<table[\s>]/i.test(text)) {
-    const doc = parser.parseFromString(text, "text/html");
-    const trs = Array.from(doc.querySelectorAll("tr"));
-    const rows = [];
-    for (const tr of trs) {
-      const cells = Array.from(tr.querySelectorAll("th, td")).map(td => (td.textContent || "").trim());
-      if (cells.some(Boolean)) rows.push(cells);
-    }
-    return { rows, formatLabel: "Planilha HTML (.xls)" };
-  }
-
-  return null;
-}
-
-function colLettersToIndex(ref) {
-  const m = String(ref || "").match(/^([A-Z]+)/i);
-  if (!m) return -1;
-  const letters = m[1].toUpperCase();
-  let idx = 0;
-  for (let i = 0; i < letters.length; i++) {
-    idx = idx * 26 + (letters.charCodeAt(i) - 64);
-  }
-  return idx - 1;
-}
-
-async function inflateRawBytes(bytes) {
-  if (typeof DecompressionStream !== "function") {
-    throw new Error("Navegador não suporta DecompressionStream para .xlsx. Converta para CSV.");
-  }
-  const ds = new DecompressionStream("deflate-raw");
-  const stream = new Blob([bytes]).stream().pipeThrough(ds);
-  const buf = await new Response(stream).arrayBuffer();
-  return new Uint8Array(buf);
-}
-
-async function extractZipEntries(arrayBuffer) {
-  const bytes = new Uint8Array(arrayBuffer);
-  const view = new DataView(arrayBuffer);
-  const decoder = new TextDecoder("utf-8");
-
-  // Locate End of Central Directory (PK\x05\x06) scanning backwards
-  let eocdOffset = -1;
-  const minOffset = Math.max(0, bytes.length - 65557);
-  for (let i = bytes.length - 22; i >= minOffset; i--) {
-    if (view.getUint32(i, true) === 0x06054b50) {
-      eocdOffset = i;
-      break;
-    }
-  }
-  if (eocdOffset < 0) throw new Error("Arquivo ZIP/.xlsx inválido (cabeçalho central não encontrado).");
-
-  const entryCount = view.getUint16(eocdOffset + 10, true);
-  let cdOffset = view.getUint32(eocdOffset + 16, true);
-  const entries = new Map();
-
-  for (let i = 0; i < entryCount; i++) {
-    if (cdOffset + 46 > bytes.length || view.getUint32(cdOffset, true) !== 0x02014b50) break;
-    const method = view.getUint16(cdOffset + 10, true);
-    const compSize = view.getUint32(cdOffset + 20, true);
-    const nameLen = view.getUint16(cdOffset + 28, true);
-    const extraLen = view.getUint16(cdOffset + 30, true);
-    const commentLen = view.getUint16(cdOffset + 32, true);
-    const localOffset = view.getUint32(cdOffset + 42, true);
-    const name = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
-    cdOffset += 46 + nameLen + extraLen + commentLen;
-
-    entries.set(name, { method, compSize, localOffset });
-  }
-
-  const readEntryText = async (name) => {
-    const meta = entries.get(name);
-    if (!meta) return null;
-    const lo = meta.localOffset;
-    if (lo + 30 > bytes.length || view.getUint32(lo, true) !== 0x04034b50) return null;
-    const localNameLen = view.getUint16(lo + 26, true);
-    const localExtraLen = view.getUint16(lo + 28, true);
-    const dataStart = lo + 30 + localNameLen + localExtraLen;
-    const compBytes = bytes.subarray(dataStart, dataStart + meta.compSize);
-    let plainBytes;
-    if (meta.method === 0) {
-      plainBytes = compBytes;
-    } else if (meta.method === 8) {
-      plainBytes = await inflateRawBytes(compBytes);
-    } else {
-      throw new Error(`Método ZIP não suportado (${meta.method}).`);
-    }
-    return decoder.decode(plainBytes);
-  };
-
-  return { names: Array.from(entries.keys()), readEntryText };
-}
-
-async function parseXlsxBuffer(arrayBuffer) {
-  const zip = await extractZipEntries(arrayBuffer);
-  const parser = new DOMParser();
-
-  // Shared strings table
-  const sharedStrings = [];
-  const ssXml = await zip.readEntryText("xl/sharedStrings.xml");
-  if (ssXml) {
-    const ssDoc = parser.parseFromString(ssXml, "application/xml");
-    const siNodes = Array.from(ssDoc.getElementsByTagName("*")).filter(el => el.localName === "si");
-    for (const si of siNodes) {
-      const tNodes = Array.from(si.getElementsByTagName("*")).filter(el => el.localName === "t");
-      sharedStrings.push(tNodes.map(t => t.textContent || "").join(""));
-    }
-  }
-
-  // First worksheet
-  const sheetNames = zip.names
-    .filter(n => /^xl\/worksheets\/sheet\d+\.xml$/i.test(n))
-    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
-  if (!sheetNames.length) {
-    throw new Error("Nenhuma planilha encontrada dentro do arquivo .xlsx.");
-  }
-
-  const sheetXml = await zip.readEntryText(sheetNames[0]);
-  const sheetDoc = parser.parseFromString(sheetXml, "application/xml");
-  const rowNodes = Array.from(sheetDoc.getElementsByTagName("*")).filter(el => el.localName === "row");
-
-  const rows = [];
-  for (const rEl of rowNodes) {
-    const cNodes = Array.from(rEl.children).filter(el => el.localName === "c");
-    const out = [];
-    let fallbackIdx = 0;
-    for (const cEl of cNodes) {
-      const ref = cEl.getAttribute("r");
-      const colIdx = ref ? colLettersToIndex(ref) : fallbackIdx;
-      const targetIdx = colIdx >= 0 ? colIdx : fallbackIdx;
-      fallbackIdx = targetIdx + 1;
-
-      const cellType = cEl.getAttribute("t") || "";
-      let val = "";
-      if (cellType === "inlineStr") {
-        const tNodes = Array.from(cEl.getElementsByTagName("*")).filter(el => el.localName === "t");
-        val = tNodes.map(t => t.textContent || "").join("");
-      } else {
-        const vEl = Array.from(cEl.children).find(el => el.localName === "v");
-        const rawV = vEl ? (vEl.textContent || "") : "";
-        if (cellType === "s") {
-          const sIdx = parseInt(rawV, 10);
-          val = sharedStrings[sIdx] ?? "";
-        } else if (cellType === "b") {
-          val = rawV === "1" ? "Sim" : "Não";
-        } else {
-          val = rawV;
-        }
-      }
-      out[targetIdx] = String(val || "").trim();
-    }
-    if (out.some(Boolean)) rows.push(out);
-  }
-
-  return { rows, formatLabel: "Excel (.xlsx)" };
-}
+// Spreadsheet parsing (CSV/TSV/XML/HTML/XLSX) unified in ../utils/spreadsheet.js
 
 function normalizeHeaderKey(h) {
   return String(h || "")
@@ -1472,6 +1226,8 @@ function openCrmImportModal(ui) {
     body.querySelector("#btnImpCancel").onclick = () => ui.closeModal();
     body.querySelector("#btnImpConfirm").onclick = () => {
       if (!parsedResult?.contacts?.length) return;
+      store.pushUndoSnapshot(`Importar ${parsedResult.contacts.length} contatos CRM`);
+      void store.createSnapshot("Backup automático pré-importação CRM", "auto");
       if (!Array.isArray(proj.crm)) proj.crm = [];
 
       let added = 0;
@@ -1538,25 +1294,34 @@ function openCrmShotgunModal(ui) {
   ui = getUi(ui);
   const proj = store.getActiveProject();
   if (!proj) return;
-  const s = store.state.settings || {};
+  if (!store.state.settings) store.state.settings = {};
+  const s = store.state.settings;
   let sgTab = "api";
   let events = [];
   let loading = false;
   let errMsg = "";
   let parsedCsv = null;
+  let showKey = false;
 
   const renderBody = (body) => {
     body.innerHTML = `
       <div class="seg-control" style="margin-bottom:10px;">
         <button type="button" class="seg-btn ${sgTab === "api" ? "active" : ""}" id="sgTabApi">${svgIcon("zap", 13)} API Shotgun</button>
-        <button type="button" class="seg-btn ${sgTab === "csv" ? "active" : ""}" id="sgTabCsv">${svgIcon("upload", 13)} Planilha Shotgun (CSV)</button>
+        <button type="button" class="seg-btn ${sgTab === "csv" ? "active" : ""}" id="sgTabCsv">${svgIcon("upload", 13)} Planilha Shotgun (CSV / XLSX)</button>
       </div>
-      ${errMsg ? `<div style="color:var(--danger);font-size:12px;margin-bottom:8px;">${esc(errMsg)}</div>` : ""}
+      ${errMsg ? `<div style="color:var(--danger);font-size:12px;margin-bottom:10px;padding:8px 10px;border:1px solid rgba(255,42,133,0.35);border-radius:8px;background:rgba(255,42,133,0.08);">${esc(errMsg)}</div>` : ""}
       ${sgTab === "api" ? `
+        <div class="field" style="margin-bottom:8px;">
+          <label>Shotgun API Key / Token</label>
+          <div style="display:flex;gap:6px;">
+            <input type="${showKey ? "text" : "password"}" id="sgApiKey" value="${esc(s.shotgunApiKey || "")}" placeholder="Cole seu token da API Shotgun...">
+            <button type="button" class="btn btn-sm btn-ghost" id="sgToggleKey" title="Mostrar/ocultar chave">${svgIcon(showKey ? "eye-off" : "eye", 13)}</button>
+          </div>
+        </div>
         <div class="grid-2" style="gap:8px;margin-bottom:10px;">
-          <div class="field"><label>Organizer ID</label><input type="text" id="sgOrgId" value="${esc(s.shotgunOrganizerId || "262145")}"></div>
+          <div class="field"><label>Organizer ID (opcional se a chave for JWT)</label><input type="text" id="sgOrgId" value="${esc(s.shotgunOrganizerId || "")}" placeholder="Ex: 262145"></div>
           <div class="field" style="display:flex;align-items:flex-end;">
-            <button type="button" class="btn btn-neon btn-sm" id="sgFetchBtn" ${loading ? "disabled" : ""}>${svgIcon("refresh", 13)} ${loading ? "Consultando..." : "Buscar Eventos Shotgun"}</button>
+            <button type="button" class="btn btn-neon btn-sm" id="sgFetchBtn" style="width:100%;" ${loading ? "disabled" : ""}>${svgIcon("refresh", 13)} ${loading ? "Consultando..." : "Buscar Eventos Shotgun"}</button>
           </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;">
@@ -1568,12 +1333,12 @@ function openCrmShotgunModal(ui) {
               </div>
               <button type="button" class="btn btn-sm btn-neon" data-sg-sync="${esc(ev.id)}">${svgIcon("download", 12)} Importar</button>
             </div>
-          `).join("") : `<div style="font-size:12px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Clique em "Buscar Eventos Shotgun" para listar seus eventos da API.</div>`}
+          `).join("") : `<div style="font-size:12px;color:var(--muted);padding:12px;text-align:center;border:1px dashed var(--border);border-radius:8px;">Informe sua API Key e clique em "Buscar Eventos Shotgun" para listar seus eventos.</div>`}
         </div>
       ` : `
         <div class="field">
-          <label>Arquivo CSV/TSV exportado da Shotgun Smartboard</label>
-          <input type="file" id="sgCsvFile" accept=".csv,.tsv,.txt" style="padding:8px;cursor:pointer;">
+          <label>Arquivo CSV/TSV/XLSX exportado da Shotgun Smartboard</label>
+          <input type="file" id="sgCsvFile" accept=".csv,.tsv,.txt,.xlsx,.xls" style="padding:8px;cursor:pointer;">
         </div>
         ${parsedCsv ? `
           <div style="padding:10px;border:1px solid var(--border-strong);border-radius:8px;margin-top:8px;font-size:12.5px;">
@@ -1588,14 +1353,25 @@ function openCrmShotgunModal(ui) {
 
     body.querySelector("#sgTabApi").onclick = () => { sgTab = "api"; errMsg = ""; renderBody(body); };
     body.querySelector("#sgTabCsv").onclick = () => { sgTab = "csv"; errMsg = ""; renderBody(body); };
+    body.querySelector("#sgToggleKey")?.addEventListener("click", () => { showKey = !showKey; renderBody(body); });
+    body.querySelector("#sgApiKey")?.addEventListener("input", (e) => { s.shotgunApiKey = e.target.value.trim(); store.save(false, true); });
+    body.querySelector("#sgOrgId")?.addEventListener("input", (e) => { s.shotgunOrganizerId = e.target.value.trim(); store.save(false, true); });
 
     const fetchBtn = body.querySelector("#sgFetchBtn");
     if (fetchBtn) {
       fetchBtn.onclick = async () => {
-        const orgId = body.querySelector("#sgOrgId").value.trim();
+        const apiKey = (body.querySelector("#sgApiKey")?.value || s.shotgunApiKey || "").trim();
+        const orgId = (body.querySelector("#sgOrgId")?.value || s.shotgunOrganizerId || "").trim();
+        s.shotgunApiKey = apiKey;
         s.shotgunOrganizerId = orgId;
+        store.save(false, true);
+        if (!apiKey) {
+          errMsg = "Cole sua Chave de API (Token) da Shotgun acima.";
+          renderBody(body);
+          return;
+        }
         loading = true; errMsg = ""; renderBody(body);
-        const res = await fetchShotgunEvents(s.shotgunApiKey, orgId);
+        const res = await fetchShotgunEvents(apiKey, orgId);
         loading = false;
         if (!res.ok) errMsg = res.error || "Falha ao consultar API Shotgun.";
         else events = res.events || [];
@@ -1616,7 +1392,7 @@ function openCrmShotgunModal(ui) {
         store.save(true);
         ui.closeModal();
         const sm = res.summary;
-        ui.toast(`Shotgun sincronizado: +${sm.crmAdded} contatos, +${sm.salesAdded} vendas, +${sm.lotsAdded} lotes!`);
+        ui.toast(`Shotgun sincronizado: +${sm.crmAdded} contatos, +${sm.salesAdded} vendas, ${sm.lotsAdded + sm.lotsUpdated} lote(s)!`);
       };
     });
 
@@ -1639,7 +1415,7 @@ function openCrmShotgunModal(ui) {
         const sm = applyShotgunImportToProject(proj, parsedCsv);
         store.save(true);
         ui.closeModal();
-        ui.toast(`Shotgun importado: +${sm.crmAdded} contatos, +${sm.salesAdded} vendas, +${sm.lotsAdded} lotes!`);
+        ui.toast(`Shotgun importado: +${sm.crmAdded} contatos, +${sm.salesAdded} vendas, ${sm.lotsAdded + sm.lotsUpdated} lote(s)!`);
       };
     }
   };
@@ -1804,6 +1580,7 @@ export function renderCrm(root, ui) {
 
     <div id="crmBulkBar"></div>
     <div id="crmContent"></div>
+    <div id="crmPager"></div>
   `;
 
   const bindItemActions = (container) => {
@@ -1924,13 +1701,21 @@ export function renderCrm(root, ui) {
     renderBulkBar(list);
 
     const host = root.querySelector("#crmContent");
+    const pager = root.querySelector("#crmPager");
     if (!list.length) {
       host.innerHTML = `<div class="card" style="color:var(--muted);text-align:center;padding:28px;">Nenhum contato encontrado com os filtros atuais.</div>`;
+      if (pager) pager.innerHTML = "";
       return;
     }
 
+    const paged = cView === "pipeline"
+      ? { items: list, page: 1, totalPages: 1, total: list.length, startIndex: 0, endIndex: list.length }
+      : paginateItems(list, cPage, CRM_PAGE_SIZE);
+    cPage = paged.page;
+    const viewList = paged.items;
+
     if (cView === "cards") {
-      host.innerHTML = `<div class="grid-3" id="crmGrid">${list.map(c => {
+      host.innerHTML = `<div class="crm-cards-grid" id="crmGrid">${viewList.map(c => {
         const rating = Math.max(1, Math.min(5, Number(c.rating || 5)));
         const socialBar = renderSocialBarHtml(c);
         const notesHtml = c.notes ? renderRichHtml(c.notes) : `<span style="color:var(--muted);">Sem observações.</span>`;
@@ -1982,7 +1767,7 @@ export function renderCrm(root, ui) {
         `;
       }).join("")}</div>`;
     } else if (cView === "list") {
-      host.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;" id="crmList">${list.map(c => {
+      host.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;" id="crmList">${viewList.map(c => {
         const rating = Math.max(1, Math.min(5, Number(c.rating || 5)));
         const initial = (c.name || "?").slice(0, 1).toUpperCase();
         const socialBar = renderSocialBarHtml(c, { compact: true });
@@ -2092,7 +1877,7 @@ export function renderCrm(root, ui) {
               </tr>
             </thead>
             <tbody>
-              ${list.map(c => {
+              ${viewList.map(c => {
                 const rating = Math.max(1, Math.min(5, Number(c.rating || 5)));
                 const socialBar = renderSocialBarHtml(c, { compact: true });
                 return `
@@ -2146,14 +1931,34 @@ export function renderCrm(root, ui) {
       };
     });
     bindItemActions(host);
+    if (pager) {
+      if (paged.totalPages > 1) {
+        pager.innerHTML = `
+          <div class="list-pagination-bar">
+            <span class="mono" style="font-size:11.5px;color:var(--muted);">Mostrando ${paged.startIndex + 1}–${paged.endIndex} de ${paged.total} contatos</span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn btn-sm" id="crmPagePrev" ${paged.page <= 1 ? "disabled" : ""}>← Anterior</button>
+              <span class="mono" style="font-size:11.5px;">Página ${paged.page}/${paged.totalPages}</span>
+              <button type="button" class="btn btn-sm" id="crmPageNext" ${paged.page >= paged.totalPages ? "disabled" : ""}>Próxima →</button>
+            </div>
+          </div>
+        `;
+        pager.querySelector("#crmPagePrev")?.addEventListener("click", () => { cPage = Math.max(1, cPage - 1); renderContent(); });
+        pager.querySelector("#crmPageNext")?.addEventListener("click", () => { cPage = Math.min(paged.totalPages, cPage + 1); renderContent(); });
+      } else {
+        pager.innerHTML = "";
+      }
+    }
   };
 
-  root.querySelector("#crmSearch").oninput = (e) => { cSearch = e.target.value; renderContent(); };
-  root.querySelector("#crmCat").onchange = (e) => { cCat = e.target.value; renderContent(); };
-  root.querySelector("#crmStatus").onchange = (e) => { cStatus = e.target.value; renderContent(); };
+  const debouncedCrmRender = debounce(() => { cPage = 1; renderContent(); }, 140);
+  root.querySelector("#crmSearch").oninput = (e) => { cSearch = e.target.value; debouncedCrmRender(); };
+  root.querySelector("#crmCat").onchange = (e) => { cCat = e.target.value; cPage = 1; renderContent(); };
+  root.querySelector("#crmStatus").onchange = (e) => { cStatus = e.target.value; cPage = 1; renderContent(); };
   root.querySelectorAll("[data-crm-view]").forEach(btn => {
     btn.onclick = () => {
       cView = btn.dataset.crmView;
+      cPage = 1;
       root.querySelectorAll("[data-crm-view]").forEach(b => b.classList.toggle("active", b.dataset.crmView === cView));
       renderContent();
     };

@@ -4,6 +4,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#08090e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="STAGE//OS" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
   <title>STAGE//OS — Gestão de Eventos</title>
   <style>
     /* Critical inline splash styles so there is NEVER a black screen */
@@ -137,35 +144,74 @@
             <h1 class="page-title" id="pageTitle">VISÃO GERAL</h1>
             <p class="page-subtitle" id="pageSubtitle"></p>
           </div>
+          <span id="offlineStatusBadge" class="offline-status-badge" style="display:none;" role="status" aria-live="polite"></span>
         </div>
         <div class="topbar-right">
-          <div class="peers-strip" id="peersStrip" title="Colaboradores online"></div>
-          <button class="btn btn-ghost btn-sm" id="btnOpenCmdPalette" title="Busca Global & Comandos (Ctrl+K)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            <span>Buscar</span>
-            <span class="kbd-chip" style="font-size:9.5px;padding:1px 4px;">Ctrl+K</span>
-          </button>
-          <button class="icon-btn" id="btnOpenTrashTop" title="Lixeira (30 dias)" aria-label="Lixeira">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-          </button>
-          <button class="icon-btn" id="btnOpenShortcutsTop" title="Atalhos de Teclado (?)" aria-label="Atalhos de Teclado">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg>
-          </button>
-          <button class="btn btn-ghost btn-sm" id="btnTestCollabTop" title="Conectar à sala de um Host">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            <span>Entrar em Sala</span>
-          </button>
-          <button class="icon-btn" id="btnZenModeTop" title="Modo Zen / Foco (Alt+Z)" aria-label="Modo Zen">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
-          </button>
-          <button class="icon-btn" id="btnQuickTheme" data-collab-id="btn-theme" title="Alternar tema" aria-label="Alternar tema">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
-          </button>
-          <button class="btn btn-ghost btn-sm" id="btnQuickAddTop" title="Criação Rápida Global (Ctrl+Shift+N)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-            <span>Rápido</span>
-          </button>
-          <button class="btn btn-neon btn-sm" id="btnTopAction" data-collab-id="btn-top-action">+ Nova Ação</button>
+          <div class="topbar-cluster topbar-cluster-search">
+            <button type="button" class="topbar-search-btn" id="btnOpenCmdPalette" title="Busca Global & Comandos (Ctrl+K)">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              <span class="topbar-search-label">Buscar...</span>
+              <span class="kbd-chip">Ctrl+K</span>
+            </button>
+            <span class="topbar-notif-slot" id="topbarNotifSlot"></span>
+            <div class="topbar-menu-wrap" id="topbarMenuWrap">
+              <button type="button" class="icon-btn" id="btnTopUtilities" title="Ferramentas & Preferências" aria-label="Mais ferramentas" aria-expanded="false" aria-haspopup="menu">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+              </button>
+              <div class="topbar-popover glass-strong" id="topbarUtilitiesMenu" role="menu" aria-label="Ferramentas rápidas">
+                <div class="topbar-pop-section">AÇÕES & VISUAL</div>
+                <button type="button" class="topbar-pop-item" id="btnQuickAddTop" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                  <span>Criação Rápida</span>
+                  <span class="kbd-chip">Ctrl+Shift+N</span>
+                </button>
+                <button type="button" class="topbar-pop-item" id="btnQuickTheme" data-collab-id="btn-theme" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor" stroke="none"/></svg>
+                  <span>Alternar Tema Claro / Escuro</span>
+                </button>
+                <button type="button" class="topbar-pop-item" id="btnZenModeTop" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
+                  <span>Modo Zen / Foco</span>
+                  <span class="kbd-chip">Alt+Z</span>
+                </button>
+                <div class="topbar-pop-sep"></div>
+                <div class="topbar-pop-section">SISTEMA & COLABORAÇÃO</div>
+                <button type="button" class="topbar-pop-item" id="btnOpenTrashTop" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                  <span>Lixeira (30 dias)</span>
+                </button>
+                <button type="button" class="topbar-pop-item" id="btnOpenShortcutsTop" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="10" x2="6.01" y2="10"/><line x1="10" y1="10" x2="10.01" y2="10"/><line x1="14" y1="10" x2="14.01" y2="10"/><line x1="18" y1="10" x2="18.01" y2="10"/><line x1="8" y1="15" x2="16" y2="15"/></svg>
+                  <span>Atalhos de Teclado</span>
+                  <span class="kbd-chip">?</span>
+                </button>
+                <button type="button" class="topbar-pop-item" id="btnTestCollabTop" role="menuitem">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <span>Sala Local / LAN (WebSocket)</span>
+                </button>
+                <button type="button" class="topbar-pop-item" id="btnPwaInstallTop" role="menuitem" style="display:none;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span>Instalar Aplicativo (PWA)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <span class="topbar-divider" aria-hidden="true"></span>
+
+          <div class="topbar-cluster topbar-cluster-collab">
+            <div class="peers-strip" id="peersStrip" title="Colaboradores online"></div>
+            <button type="button" class="btn btn-ghost btn-sm topbar-share-btn" id="btnCloudInviteTop" title="Convidar colaboradores e sincronizar projetos na nuvem">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              <span>Compartilhar</span>
+              <span class="cloud-invite-badge" id="cloudInviteBadge" style="display:none;">0</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btnCloudAccountTop" title="Conta & Sincronização na Nuvem">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              <span>Entrar</span>
+            </button>
+            <button type="button" class="btn btn-neon btn-sm" id="btnTopAction" data-collab-id="btn-top-action">+ Nova Ação</button>
+          </div>
         </div>
       </header>
 
@@ -182,6 +228,38 @@
         </button>
       </div>
       <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="cloud-auth-gate" id="cloudAuthGate" role="dialog" aria-modal="true" aria-labelledby="cloudAuthTitle" aria-hidden="true">
+    <div class="cloud-auth-card glass-strong">
+      <div class="cloud-auth-brand">
+        <div class="brand-logo">S//</div>
+        <div>
+          <div class="brand-title">STAGE//OS</div>
+          <div class="brand-sub">CONTA &amp; BANCO NA NUVEM</div>
+        </div>
+      </div>
+      <h2 id="cloudAuthTitle">Acesse seus projetos</h2>
+      <p class="cloud-auth-desc">
+        Entre com sua conta Google para salvar e sincronizar seus projetos, tarefas, financeiro, CRM e anotações de forma privada e segura.
+      </p>
+      <div class="cloud-error-banner" id="cloudAuthError" style="display:none;" role="alert"></div>
+      <button type="button" class="btn-google-auth" id="btnGoogleSignIn">
+        <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+          <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+          <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+          <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+        </svg>
+        <span>Entrar com Google</span>
+      </button>
+      <button type="button" class="btn btn-ghost cloud-auth-guest" id="btnContinueGuest">
+        Continuar no modo local (sem sincronização)
+      </button>
+      <p class="cloud-auth-footnote">
+        Cada usuário acessa apenas seus próprios projetos e dados no Firestore.
+      </p>
     </div>
   </div>
 

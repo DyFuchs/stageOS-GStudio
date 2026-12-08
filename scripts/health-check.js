@@ -3,6 +3,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { execFileSync } = require("child_process");
 
 const ROOT = path.join(__dirname, "..");
 
@@ -13,6 +14,9 @@ const mustContainChecks = [
   { file: "src/index.html", pattern: 'id="collabHubRoot"', context: "Unified Acesso Rápido / Collab Hub container in HTML" },
   { file: "src/index.html", pattern: 'id="sidebarResizeHandle"', context: "Draggable sidebar resizer handle in HTML" },
   { file: "src/index.html", pattern: "overview-modular.css", context: "Overview modular stylesheet linked" },
+  { file: "src/index.html", pattern: 'rel="manifest"', context: "PWA manifest linked in HTML" },
+  { file: "src/manifest.json", pattern: '"display": "standalone"', context: "PWA manifest standalone display mode" },
+  { file: "src/sw.js", pattern: "CACHE_VERSION", context: "Service Worker cache versioning present" },
 
   // Safe Auto-Update Policy & Electron IPCs
   { file: "electron/main.js", pattern: "autoUpdater.autoDownload = false", context: "Auto-update never auto-downloads" },
@@ -21,6 +25,18 @@ const mustContainChecks = [
   { file: "electron/main.js", pattern: "backup:save", context: "Rotating local auto-backup IPC in Electron main" },
   { file: "electron/main.js", pattern: "app:exportPdf", context: "Native PDF export IPC in Electron main" },
   { file: "src/js/modules/auto-update.js", pattern: "openDownloadedConfirmation", context: "3-option update confirmation modal" },
+
+  // Phase 1-4 Architecture: Storage, Error Boundary, Lifecycle, Merge, PWA, Hardening, Engines
+  { file: "src/js/utils/storage-engine.js", pattern: "export class UndoHistory", context: "Memory-bounded UndoHistory + IndexedDB hybrid storage engine" },
+  { file: "src/js/utils/error-boundary.js", pattern: "export function runInModuleBoundary", context: "Module Error Boundary & Diagnostics buffer" },
+  { file: "src/js/utils/lifecycle.js", pattern: "export const moduleLifecycle", context: "AbortController-based module & modal lifecycle manager" },
+  { file: "src/js/utils/cloud-merge.js", pattern: "export function mergeSharedProjects", context: "Conflict-safe shared project merge engine" },
+  { file: "src/js/utils/pwa-manager.js", pattern: "export const pwaManager", context: "PWA registration, install prompt & offline queue badge manager" },
+  { file: "src/js/utils/spreadsheet.js", pattern: "export async function parseXlsxBuffer", context: "Unified CSV/TSV/XLSX spreadsheet parser" },
+  { file: "src/js/utils/finance-calc.js", pattern: "export function computeBreakEvenScenario", context: "Pure financial & break-even calculation engine" },
+  { file: "src/js/utils/shotgun-hub.js", pattern: "export function openShotgunHubModal", context: "Unified Shotgun integration hub modal" },
+  { file: "server/http-hardening.js", pattern: "serveCompressedStatic", context: "HTTP security headers, rate limiter, ETag & Brotli/Gzip module" },
+  { file: "firestore.rules", pattern: "incoming().rev >= existing().rev", context: "Firestore optimistic revision monotonicity check" },
 
   // Shared Utilities & Design System
   { file: "src/js/utils/helpers.js", pattern: "renderSafeMarkdown", context: "Safe Markdown renderer with DOMPurify" },
@@ -64,25 +80,63 @@ const mustNotContainChecks = [
   { file: "src/js/modules/settings.js", pattern: "onAssetDownloadProgress?.(null)", context: "No invalid null callback unsubscription" }
 ];
 
-function scanForNativeDialogs(dir) {
-  const hits = [];
+function collectJsFiles(dir) {
+  const files = [];
+  if (!fs.existsSync(dir)) return files;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const ent of entries) {
     const full = path.join(dir, ent.name);
     if (ent.isDirectory()) {
-      hits.push(...scanForNativeDialogs(full));
-    } else if (ent.name.endsWith(".js") && !ent.name.endsWith(".min.js")) {
-      const content = fs.readFileSync(full, "utf-8");
-      const lines = content.split(/\r?\n/);
-      lines.forEach((ln, idx) => {
-        const t = ln.trim();
-        if (t.startsWith("//") || t.startsWith("*")) return;
-        const m = ln.match(/(?:^|[^.\w$])(confirm|alert|prompt)\s*\(/);
-        if (m) hits.push(`${path.relative(ROOT, full)}:${idx + 1} -> ${m[1]}()`);
-      });
+      if (ent.name === "vendor" || ent.name === "node_modules") continue;
+      files.push(...collectJsFiles(full));
+    } else if ((ent.name.endsWith(".js") || ent.name.endsWith(".mjs")) && !ent.name.endsWith(".min.js")) {
+      files.push(full);
     }
   }
+  return files;
+}
+
+function scanForNativeDialogs(dir) {
+  const hits = [];
+  for (const full of collectJsFiles(dir)) {
+    if (full.endsWith(".test.mjs") || full.endsWith(".test.js")) continue;
+    const content = fs.readFileSync(full, "utf-8");
+    const lines = content.split(/\r?\n/);
+    lines.forEach((ln, idx) => {
+      const t = ln.trim();
+      if (t.startsWith("//") || t.startsWith("*")) return;
+      const m = ln.match(/(?:^|[^.\w$])(confirm|alert|prompt)\s*\(/);
+      if (m) hits.push(`${path.relative(ROOT, full)}:${idx + 1} -> ${m[1]}()`);
+    });
+  }
   return hits;
+}
+
+function checkJsSyntax(dirs) {
+  const failures = [];
+  let checked = 0;
+  for (const dir of dirs) {
+    for (const full of collectJsFiles(dir)) {
+      checked++;
+      try {
+        // Parse ESM files cleanly via --input-type=module or standard --check for CJS server files
+        const rel = path.relative(ROOT, full);
+        const isClientEsm = rel.startsWith("src" + path.sep) || rel.endsWith(".mjs");
+        if (isClientEsm && !rel.endsWith("sw.js")) {
+          execFileSync(process.execPath, ["--check", "--input-type=module"], {
+            input: fs.readFileSync(full, "utf-8"),
+            stdio: ["pipe", "pipe", "pipe"]
+          });
+        } else {
+          execFileSync(process.execPath, ["--check", full], { stdio: "pipe" });
+        }
+      } catch (err) {
+        const stderr = err?.stderr ? String(err.stderr).trim().split("\n").slice(0, 4).join(" | ") : String(err.message);
+        failures.push(`${path.relative(ROOT, full)}: ${stderr}`);
+      }
+    }
+  }
+  return { checked, failures };
 }
 
 function runChecks() {
@@ -117,6 +171,15 @@ function runChecks() {
     passed++;
   } else {
     console.log(`❌ src/js/**: Native dialogs found:\n   - ${dialogHits.join("\n   - ")}`);
+    errors++;
+  }
+
+  const syntax = checkJsSyntax([path.join(ROOT, "src", "js"), path.join(ROOT, "server")]);
+  if (syntax.failures.length === 0) {
+    console.log(`✅ Syntax check: ${syntax.checked} JS/MJS files parsed cleanly`);
+    passed++;
+  } else {
+    console.log(`❌ Syntax errors (${syntax.failures.length}):\n   - ${syntax.failures.join("\n   - ")}`);
     errors++;
   }
 

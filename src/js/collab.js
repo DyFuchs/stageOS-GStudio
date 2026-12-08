@@ -19,6 +19,7 @@ import {
   openWindowGroup,
   subscribeWindows
 } from "./utils/window-manager.js";
+import { computeHubMenuPosition, clamp } from "./utils/ui-geometry.js";
 
 const HIGHLIGHT_TIMEOUT_STEPS = [5, 15, 30, 60];
 
@@ -28,6 +29,11 @@ class CollabEngine {
     this.peers = new Map(); // peerId -> { user, targetId, selectionText, module, ts, cursor: { rx, ry, ts }, bot }
     this.remoteWindows = new Map(); // peerId -> { user, taskId, title, status, priority, phases, owners, tags, notes, minimized, x, y }
     this.connectedWs = false;
+    this.cloudMode = false;
+    this.cloudProjectId = "";
+    this.cloudRoomLabel = "";
+    this.cloudEmitter = null;
+    this._seenCloudCalls = new Set();
     this.currentRoom = "";
     this.overlay = null;
     this.cursorLayer = null;
@@ -60,6 +66,11 @@ class CollabEngine {
     this.onMentionAll = null;
     this.onProfileUpdate = null;
     this.onAuthRequired = null;
+    this._boundHubResize = null;
+  }
+
+  isLive() {
+    return Boolean(this.connectedWs || this.cloudMode);
   }
 
   getMe() {
@@ -110,15 +121,18 @@ class CollabEngine {
   }
 
   sendCallHere({ module, targetId, label, to }) {
-    if (!this.connectedWs) return false;
-    this.send({
+    if (!this.isLive()) return false;
+    const payload = {
       type: "call-here",
       module: String(module || "overview"),
       targetId: targetId || null,
       label: String(label || ""),
       to: Array.isArray(to) && to.length ? to : ["all"],
-      from: { userId: this.selfId, name: store.session.name, color: store.session.color }
-    });
+      from: { userId: this.selfId, name: store.session.name, color: store.session.color },
+      ts: Date.now()
+    };
+    if (this.connectedWs) this.send(payload);
+    if (this.cloudMode && this.cloudEmitter) this.cloudEmitter({ kind: "call-here", callHere: payload });
     return true;
   }
 
@@ -234,7 +248,11 @@ class CollabEngine {
       window.addEventListener("beforeunload", () => this.send({ type: "leave", peerId: store.session.sessionId }));
 
       document.addEventListener("click", (e) => {
-        if (this.hubMenuOpen && !e.target.closest("#collabHubDock") && !e.target.closest(".modal-backdrop")) {
+        if (this._suppressNextDocClick) {
+          this._suppressNextDocClick = false;
+          return;
+        }
+        if (this.hubMenuOpen && !e.target.closest("#collabHubRoot") && !e.target.closest("#collabHubDock") && !e.target.closest(".modal-backdrop")) {
           this.hubMenuOpen = false;
           this.selectedPeerId = null;
           this.renderHub();
@@ -277,11 +295,120 @@ class CollabEngine {
       this.ws = null;
     }
     this.connectedWs = false;
-    this.currentRoom = "";
+    if (!this.cloudMode) {
+      this.currentRoom = "";
+      this.peers.clear();
+      this.remoteWindows.clear();
+    }
     this.isHost = false;
     this.hostId = null;
-    this.peers.clear();
-    this.remoteWindows.clear();
+    this.notifyPeers();
+    this.renderHighlights();
+    this.renderCursors();
+    this.renderRemoteWindows();
+    this.renderHub();
+  }
+
+  attachCloudTransport({ projectId, projectName, emitter }) {
+    this.cloudMode = true;
+    this.cloudProjectId = String(projectId || "");
+    this.cloudRoomLabel = `Nuvem: ${String(projectName || "Projeto").slice(0, 20)}`;
+    this.cloudEmitter = typeof emitter === "function" ? emitter : null;
+    this.selfId = store.session.userId || store.session.sessionId;
+    if (!this.connectedWs) {
+      this.currentRoom = this.cloudRoomLabel;
+    }
+    this.notifyPeers();
+    this.renderHub();
+  }
+
+  detachCloudTransport() {
+    if (!this.cloudMode) return;
+    this.cloudMode = false;
+    this.cloudProjectId = "";
+    this.cloudRoomLabel = "";
+    this.cloudEmitter = null;
+    if (!this.connectedWs) {
+      this.currentRoom = "";
+      this.peers.clear();
+      this.remoteWindows.clear();
+    } else {
+      // Remove only cloud-sourced peers
+      for (const [pid, p] of Array.from(this.peers.entries())) {
+        if (p._cloud) {
+          this.peers.delete(pid);
+          this.remoteWindows.delete(pid);
+        }
+      }
+    }
+    this.notifyPeers();
+    this.renderHighlights();
+    this.renderCursors();
+    this.renderRemoteWindows();
+    this.renderHub();
+  }
+
+  applyCloudPresenceSnapshot(entries = []) {
+    if (!this.cloudMode) return;
+    const mySess = store.session.sessionId;
+    const now = Date.now();
+    const STALE_MS = 95000;
+    const seenIds = new Set();
+
+    for (const row of entries || []) {
+      if (!row || !row.sessionId || row.sessionId === mySess) continue;
+      const pingMs = Number(row.lastPingMs || 0);
+      if (pingMs > 0 && now - pingMs > STALE_MS) continue;
+
+      const pid = `cloud:${row.sessionId}`;
+      seenIds.add(pid);
+      const user = {
+        id: row.uid || pid,
+        userId: row.uid || pid,
+        sessionId: row.sessionId,
+        name: row.displayName || "Colab",
+        color: row.color || "#ff2a85"
+      };
+      const peer = this.ensurePeer(pid, user);
+      peer._cloud = true;
+      peer.module = row.activeModule || "overview";
+      peer.targetId = row.targetId || null;
+      peer.selectionText = row.selectionText || "";
+      peer.ts = pingMs || now;
+
+      const cx = Number(row.cursorX);
+      const cy = Number(row.cursorY);
+      if (Number.isFinite(cx) && Number.isFinite(cy) && cx >= 0 && cy >= 0 && cx <= 1 && cy <= 1) {
+        peer.cursor = { rx: cx, ry: cy, ts: pingMs || now };
+      } else {
+        peer.cursor = null;
+      }
+
+      if (row.windowState && typeof row.windowState === "object") {
+        this.upsertRemoteWindow(pid, user, row.windowState);
+      } else if (this.remoteWindows.has(pid)) {
+        this.remoteWindows.delete(pid);
+      }
+
+      if (row.callHere && typeof row.callHere === "object" && row.callHere.ts) {
+        const callKey = `${pid}:${row.callHere.ts}`;
+        if (!this._seenCloudCalls.has(callKey) && now - Number(row.callHere.ts) < 20000) {
+          this._seenCloudCalls.add(callKey);
+          const targets = Array.isArray(row.callHere.to) ? row.callHere.to : ["all"];
+          if (targets.includes("all") || targets.includes(this.selfId) || targets.includes(store.session.name)) {
+            this.onCallHere?.(row.callHere);
+          }
+        }
+      }
+    }
+
+    for (const [pid, peer] of Array.from(this.peers.entries())) {
+      if (peer._cloud && !seenIds.has(pid)) {
+        this.peers.delete(pid);
+        this.remoteWindows.delete(pid);
+      }
+    }
+
     this.notifyPeers();
     this.renderHighlights();
     this.renderCursors();
@@ -448,22 +575,35 @@ class CollabEngine {
 
   broadcastModuleChange(modId) {
     this.lastLocalFocus.module = modId;
-    if (!this.connectedWs) return;
-    this.send({
-      type: "focus",
-      user: this.getMe(),
-      targetId: this.lastLocalFocus.targetId,
-      selectionText: this.lastLocalFocus.selectionText,
-      module: modId,
-      ts: Date.now()
-    });
+    if (this.connectedWs) {
+      this.send({
+        type: "focus",
+        user: this.getMe(),
+        targetId: this.lastLocalFocus.targetId,
+        selectionText: this.lastLocalFocus.selectionText,
+        module: modId,
+        ts: Date.now()
+      });
+    }
+    if (this.cloudMode && this.cloudEmitter) {
+      this.cloudEmitter({
+        kind: "focus",
+        module: modId,
+        targetId: this.lastLocalFocus.targetId || "",
+        selectionText: this.lastLocalFocus.selectionText || ""
+      });
+    }
   }
 
   broadcastWindowState(winState) {
     this.lastLocalWindow = winState;
-    if (!this.connectedWs) return;
-    if (!winState) this.send({ type: "window-close", user: this.getMe() });
-    else this.send({ type: "window-update", user: this.getMe(), windowState: winState });
+    if (this.connectedWs) {
+      if (!winState) this.send({ type: "window-close", user: this.getMe() });
+      else this.send({ type: "window-update", user: this.getMe(), windowState: winState });
+    }
+    if (this.cloudMode && this.cloudEmitter) {
+      this.cloudEmitter({ kind: "window", windowState: winState || null });
+    }
   }
 
   broadcastReaction(msgId, emoji, userId) {
@@ -641,13 +781,18 @@ class CollabEngine {
 
   bindLocalTracking() {
     const emitFocus = (el, selectionText = "") => {
-      if (!this.connectedWs) return;
+      if (!this.isLive()) return;
       const node = el?.closest?.("[data-collab-id]");
       const targetId = node ? node.getAttribute("data-collab-id") : null;
       if (!targetId) return;
       const now = Date.now();
       this.lastLocalFocus = { targetId, selectionText, module: store.state.activeModule, ts: now };
-      this.send({ type: "focus", user: this.getMe(), targetId, selectionText, module: store.state.activeModule, ts: now });
+      if (this.connectedWs) {
+        this.send({ type: "focus", user: this.getMe(), targetId, selectionText, module: store.state.activeModule, ts: now });
+      }
+      if (this.cloudMode && this.cloudEmitter) {
+        this.cloudEmitter({ kind: "focus", targetId, selectionText, module: store.state.activeModule });
+      }
     };
 
     const readTextSelection = () => {
@@ -690,21 +835,24 @@ class CollabEngine {
       if (selInfo) emitFocus(selInfo.el, selInfo.text);
     });
     document.addEventListener("mousemove", (e) => {
-      if (!this.connectedWs) return;
+      if (!this.isLive()) return;
       const now = Date.now();
-      if (now - this.lastCursorEmit < 40) return;
+      const minGap = this.connectedWs ? 40 : 420;
+      if (now - this.lastCursorEmit < minGap) return;
       this.lastCursorEmit = now;
-      this.send({
-        type: "cursor",
-        user: this.getMe(),
-        rx: e.clientX / Math.max(1, window.innerWidth),
-        ry: e.clientY / Math.max(1, window.innerHeight)
-      });
+      const rx = e.clientX / Math.max(1, window.innerWidth);
+      const ry = e.clientY / Math.max(1, window.innerHeight);
+      if (this.connectedWs) {
+        this.send({ type: "cursor", user: this.getMe(), rx, ry });
+      }
+      if (this.cloudMode && this.cloudEmitter) {
+        this.cloudEmitter({ kind: "cursor", rx, ry });
+      }
     });
   }
 
   notifyPeers() {
-    this.onPeersChange?.(Array.from(this.peers.values()), this.connectedWs, this.currentRoom);
+    this.onPeersChange?.(Array.from(this.peers.values()), this.isLive(), this.currentRoom || this.cloudRoomLabel);
   }
 
   renderHighlights() {
@@ -927,16 +1075,30 @@ class CollabEngine {
     }
     const selectedPeer = this.selectedPeerId ? this.peers.get(this.selectedPeerId) : null;
 
-    const posStyle = this.hubPos.left !== null
-      ? `left:${this.hubPos.left}px;top:${this.hubPos.top}px;right:auto;bottom:auto;`
-      : `right:${this.hubPos.right}px;bottom:${this.hubPos.bottom}px;`;
+    const isMobile = document.documentElement.classList.contains("stage-mobile");
+
+    if (!isMobile && this.hubPos.left !== null && this.hubPos.top !== null) {
+      this.hubPos.left = Math.round(clamp(this.hubPos.left, 8, Math.max(8, window.innerWidth - 62)));
+      this.hubPos.top = Math.round(clamp(this.hubPos.top, 8, Math.max(8, window.innerHeight - 62)));
+    }
+
+    const posStyle = isMobile
+      ? ""
+      : (this.hubPos.left !== null
+        ? `left:${this.hubPos.left}px;top:${this.hubPos.top}px;right:auto;bottom:auto;`
+        : `right:${this.hubPos.right}px;bottom:${this.hubPos.bottom}px;`);
 
     this.hubRoot.innerHTML = `
-      <div class="collab-hub-dock" id="collabHubDock" style="${posStyle}">
+      ${isMobile && this.hubMenuOpen ? `<div class="hub-mobile-backdrop" id="hubMobileBackdrop" aria-hidden="true"></div>` : ""}
+      <div class="collab-hub-dock ${this.hubMenuOpen ? "hub-open" : ""}" id="collabHubDock" style="${posStyle}">
         <div class="hub-menu quick-access-menu glass-strong ${this.hubMenuOpen ? "open" : ""}" id="hubMenu" role="dialog" aria-label="Acesso Rápido">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <div class="hub-sheet-handle" aria-hidden="true"><span></span></div>
+          <div class="hub-menu-head" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <strong style="font-family:var(--font-display);font-size:12.5px;letter-spacing:0.4px;display:inline-flex;align-items:center;gap:6px;">${svgIcon("zap", 14)} ACESSO RÁPIDO</strong>
-            <span class="chip ${this.connectedWs ? "chip-cyan" : ""}">${this.connectedWs ? esc(this.currentRoom) : "Offline"}</span>
+            <div style="display:inline-flex;align-items:center;gap:6px;">
+              <span class="chip ${this.isLive() ? "chip-cyan" : ""}">${this.isLive() ? esc(this.currentRoom || this.cloudRoomLabel) : "Offline"}</span>
+              <button type="button" class="icon-btn hub-mobile-close-btn" id="hubMobileCloseBtn" title="Fechar Acesso Rápido" aria-label="Fechar Acesso Rápido">${svgIcon("close", 14)}</button>
+            </div>
           </div>
 
           <div class="hub-icon-bar" role="group" aria-label="Controles visuais de colaboração">
@@ -1124,7 +1286,58 @@ class CollabEngine {
     const orb = this.hubRoot.querySelector("#hubMainOrb");
     let moved = false;
 
+    if (!this._boundHubResize) {
+      this._boundHubResize = () => {
+        const mobileNow = document.documentElement.classList.contains("stage-mobile");
+        const d = this.hubRoot?.querySelector("#collabHubDock");
+        if (d) {
+          if (mobileNow) {
+            d.style.left = "";
+            d.style.top = "";
+            d.style.right = "";
+            d.style.bottom = "";
+          } else if (this.hubPos.left !== null && this.hubPos.top !== null) {
+            this.hubPos.left = Math.round(clamp(this.hubPos.left, 8, Math.max(8, window.innerWidth - 62)));
+            this.hubPos.top = Math.round(clamp(this.hubPos.top, 8, Math.max(8, window.innerHeight - 62)));
+            d.style.left = `${this.hubPos.left}px`;
+            d.style.top = `${this.hubPos.top}px`;
+          }
+        }
+        this.positionHubMenu();
+      };
+      window.addEventListener("resize", this._boundHubResize);
+    }
+
+    const mobileBackdrop = this.hubRoot.querySelector("#hubMobileBackdrop");
+    if (mobileBackdrop) {
+      mobileBackdrop.onclick = (e) => {
+        e.stopPropagation();
+        this.hubMenuOpen = false;
+        this.renderHub();
+      };
+    }
+    const mobileCloseBtn = this.hubRoot.querySelector("#hubMobileCloseBtn");
+    if (mobileCloseBtn) {
+      mobileCloseBtn.onclick = (e) => {
+        e.stopPropagation();
+        this.hubMenuOpen = false;
+        this.renderHub();
+      };
+    }
+
+    orb.onclick = (e) => {
+      e.stopPropagation();
+      if (document.documentElement.classList.contains("stage-mobile")) {
+        this._suppressNextDocClick = true;
+        setTimeout(() => { this._suppressNextDocClick = false; }, 60);
+        this.hubMenuOpen = !this.hubMenuOpen;
+        this.renderHub();
+      }
+    };
+
     orb.onmousedown = (e) => {
+      if (document.documentElement.classList.contains("stage-mobile")) return;
+      e.stopPropagation();
       moved = false;
       const startX = e.clientX, startY = e.clientY;
       const rect = dock.getBoundingClientRect();
@@ -1132,24 +1345,34 @@ class CollabEngine {
       const onMove = (ev) => {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 5) moved = true;
         if (!moved) return;
-        this.hubPos.left = Math.max(8, Math.min(window.innerWidth - 70, ev.clientX - offX));
-        this.hubPos.top = Math.max(8, Math.min(window.innerHeight - 70, ev.clientY - offY));
+        this.hubPos.left = Math.round(clamp(ev.clientX - offX, 8, Math.max(8, window.innerWidth - rect.width - 8)));
+        this.hubPos.top = Math.round(clamp(ev.clientY - offY, 8, Math.max(8, window.innerHeight - rect.height - 8)));
         dock.style.right = "auto";
         dock.style.bottom = "auto";
         dock.style.left = `${this.hubPos.left}px`;
         dock.style.top = `${this.hubPos.top}px`;
+        if (this.hubMenuOpen) this.positionHubMenu();
       };
       const onUp = () => {
         document.removeEventListener("mousemove", onMove);
         document.removeEventListener("mouseup", onUp);
         if (!moved) {
+          this._suppressNextDocClick = true;
+          setTimeout(() => { this._suppressNextDocClick = false; }, 60);
           this.hubMenuOpen = !this.hubMenuOpen;
           this.renderHub();
+        } else if (this.hubMenuOpen) {
+          this.positionHubMenu();
         }
       };
       document.addEventListener("mousemove", onMove);
       document.addEventListener("mouseup", onUp);
     };
+
+    if (this.hubMenuOpen) {
+      this.positionHubMenu();
+      requestAnimationFrame(() => this.positionHubMenu());
+    }
 
     // Multiplayer visual toggles
     this.hubRoot.querySelectorAll("[data-hpref]").forEach(btn => {
@@ -1346,6 +1569,54 @@ class CollabEngine {
         this.renderHub();
       };
     });
+  }
+
+  positionHubMenu() {
+    if (!this.hubRoot || !this.hubMenuOpen) return;
+    const menu = this.hubRoot.querySelector("#hubMenu");
+    const orb = this.hubRoot.querySelector("#hubMainOrb");
+    if (!menu || !orb) return;
+
+    // On mobile viewports, render #hubMenu as a full-width thumb-friendly bottom sheet via CSS
+    if (document.documentElement.classList.contains("stage-mobile")) {
+      menu.style.position = "";
+      menu.style.left = "";
+      menu.style.top = "";
+      menu.style.right = "";
+      menu.style.bottom = "";
+      menu.style.maxHeight = "";
+      menu.style.maxWidth = "";
+      menu.dataset.placement = "mobile-sheet";
+      return;
+    }
+
+    const orbRect = orb.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const margin = 12;
+
+    menu.style.position = "fixed";
+    menu.style.right = "auto";
+    menu.style.bottom = "auto";
+    menu.style.maxHeight = `${Math.max(180, vh - margin * 2)}px`;
+    menu.style.maxWidth = `${Math.max(220, vw - margin * 2)}px`;
+
+    const measuredW = menu.offsetWidth || 304;
+    const measuredH = Math.min(vh - margin * 2, menu.scrollHeight || menu.offsetHeight || 380);
+
+    const pos = computeHubMenuPosition({
+      orbRect,
+      menuWidth: measuredW,
+      menuHeight: measuredH,
+      viewportWidth: vw,
+      viewportHeight: vh,
+      gap: 10,
+      margin
+    });
+
+    menu.style.left = `${pos.left}px`;
+    menu.style.top = `${pos.top}px`;
+    menu.dataset.placement = pos.placement;
   }
 }
 

@@ -1,4 +1,13 @@
 import { DEFAULT_LAYOUT_PROFILES, createDemoPackProject } from "./templates.js";
+import {
+  hybridStorage,
+  UndoHistory,
+  estimateJsonBytes,
+  assessFirestorePayloadSize,
+  isQuotaError,
+  LOCALSTORAGE_SAFE_LIMIT_BYTES,
+  validateBackupPayload
+} from "./utils/storage-engine.js";
 
 const LEGACY_STORAGE_KEY = "stageos_db_v4";
 const STORAGE_PREFIX = "stageos_db_v8::";
@@ -681,9 +690,64 @@ class Store {
     this.state.user.userId = this.userId;
     this.metricsTimer = null;
     this.autoPromoteTimer = null;
-    this._undoStacks = new Map(); // projectId -> [{ label, snapshot }]
-    this._redoStacks = new Map(); // projectId -> [{ label, snapshot }]
+    this._history = new UndoHistory({ maxEntries: 30, maxBytesPerProject: 8 * 1024 * 1024 });
+    this._persistTimer = null;
+    this._lastPersistBytes = 0;
+    this._lastPersistAt = 0;
+    this._quotaFallbackActive = false;
+    this._quotaNotified = false;
+    this._idbHydrated = false;
     this.migrateLegacyFileFolders();
+    this._bindBeforeUnloadFlush();
+  }
+
+  _bindBeforeUnloadFlush() {
+    if (typeof window === "undefined") return;
+    const flushNow = () => {
+      if (this._persistTimer) {
+        clearTimeout(this._persistTimer);
+        this._persistTimer = null;
+        this._persistLocalMirror();
+        void hybridStorage.saveWorkspace(this.storageKey, this.state);
+      }
+    };
+    window.addEventListener("pagehide", flushNow);
+    window.addEventListener("beforeunload", flushNow);
+  }
+
+  async hydrateFromIndexedDB() {
+    if (this._idbHydrated || !hybridStorage.isSupported() || this.isCleanWindow) {
+      this._idbHydrated = true;
+      return { hydrated: false };
+    }
+    this._idbHydrated = true;
+    try {
+      const idbRec = await hybridStorage.loadWorkspace(this.storageKey);
+      const localUpdated = Number(this.state?._localUpdatedAt || 0);
+      if (idbRec?.state && Array.isArray(idbRec.state.projects)) {
+        const idbUpdated = Number(idbRec.updatedAt || idbRec.state._localUpdatedAt || 0);
+        const idbHasMoreData = idbRec.state.projects.length > (this.state.projects?.length || 0);
+        if (idbUpdated > localUpdated || (this._quotaFallbackActive && idbHasMoreData)) {
+          const migrated = migrateState(idbRec.state);
+          this.state = migrated;
+          this.migrateLegacyFileFolders();
+          this._lastPersistBytes = idbRec.bytes || estimateJsonBytes(this.state);
+          this._lastPersistAt = idbUpdated;
+          for (const fn of this.listeners) {
+            if (typeof fn === "function") {
+              try { fn(this.state, false, true); } catch (_) {}
+            }
+          }
+          return { hydrated: true, bytes: this._lastPersistBytes };
+        }
+      } else if (this.state?.projects?.length) {
+        // First migration from localStorage into IndexedDB
+        await hybridStorage.saveWorkspace(this.storageKey, this.state);
+      }
+    } catch (err) {
+      console.warn("[Store] IndexedDB hydration warning:", err);
+    }
+    return { hydrated: false };
   }
 
   // ==================== ACCOUNTS (LOGIN PERSISTENTE) ====================
@@ -865,12 +929,47 @@ class Store {
     return createEmptyState();
   }
 
-  save(broadcast = true, silent = false) {
+  _persistLocalMirror() {
     try {
-      this.storage.setItem(this.storageKey, JSON.stringify(this.state));
+      const json = JSON.stringify(this.state);
+      const bytes = estimateJsonBytes(json);
+      this._lastPersistBytes = bytes;
+      this._lastPersistAt = Date.now();
+      if (bytes <= LOCALSTORAGE_SAFE_LIMIT_BYTES) {
+        this.storage.setItem(this.storageKey, json);
+        this._quotaFallbackActive = false;
+      } else {
+        this._quotaFallbackActive = true;
+        if (!this._quotaNotified) {
+          this._quotaNotified = true;
+          window.stageUi?.toast?.("Projeto grande salvo com segurança no IndexedDB local.");
+        }
+      }
     } catch (e) {
-      console.error("Failed persisting DB:", e);
+      if (isQuotaError(e)) {
+        this._quotaFallbackActive = true;
+        if (!this._quotaNotified) {
+          this._quotaNotified = true;
+          window.stageUi?.toast?.("Limite do localStorage atingido — dados preservados no IndexedDB.");
+        }
+      } else {
+        console.error("Failed persisting DB:", e);
+      }
     }
+  }
+
+  save(broadcast = true, silent = false) {
+    this.state._localUpdatedAt = Date.now();
+    // Schedule batched write to avoid synchronous stringify jank on rapid edits
+    if (this._persistTimer) clearTimeout(this._persistTimer);
+    this._persistTimer = setTimeout(() => {
+      this._persistTimer = null;
+      this._persistLocalMirror();
+      if (hybridStorage.isSupported() && !this.isCleanWindow) {
+        void hybridStorage.saveWorkspace(this.storageKey, this.state);
+      }
+    }, 120);
+
     for (const fn of this.listeners) {
       if (typeof fn === "function") {
         try {
@@ -880,6 +979,77 @@ class Store {
         }
       }
     }
+  }
+
+  async flushPersist() {
+    if (this._persistTimer) {
+      clearTimeout(this._persistTimer);
+      this._persistTimer = null;
+    }
+    this._persistLocalMirror();
+    if (hybridStorage.isSupported() && !this.isCleanWindow) {
+      return hybridStorage.saveWorkspace(this.storageKey, this.state);
+    }
+    return { ok: true };
+  }
+
+  getStorageHealth() {
+    const active = this.getActiveProject();
+    const workspaceBytes = this._lastPersistBytes || estimateJsonBytes(this.state);
+    const firestore = active ? assessFirestorePayloadSize(active) : null;
+    const undoStats = active ? this._history.getStats(active.id) : { undoCount: 0, redoCount: 0, bytes: 0 };
+    return {
+      indexedDbSupported: hybridStorage.isSupported(),
+      quotaFallbackActive: this._quotaFallbackActive,
+      workspaceBytes,
+      localStorageLimitBytes: LOCALSTORAGE_SAFE_LIMIT_BYTES,
+      lastPersistAt: this._lastPersistAt,
+      activeProjectFirestore: firestore,
+      undoStats
+    };
+  }
+
+  async createSnapshot(label = "Snapshot automático", kind = "auto", project = null) {
+    const target = project || this.getActiveProject();
+    if (!target) return null;
+    return hybridStorage.saveSnapshot({
+      projectId: target.id,
+      projectName: target.name || "Projeto",
+      label,
+      kind,
+      data: target
+    });
+  }
+
+  async listSnapshots(projectId = null) {
+    const targetId = projectId === undefined ? this.getActiveProject()?.id || null : projectId;
+    return hybridStorage.listSnapshots(targetId);
+  }
+
+  async restoreSnapshot(snapshotId) {
+    const snap = await hybridStorage.getSnapshot(snapshotId);
+    if (!snap?.data) return { ok: false, reason: "Snapshot não encontrado." };
+    const migrated = migrateProject(structuredClone(snap.data));
+    const idx = this.state.projects.findIndex((p) => p.id === migrated.id);
+    if (idx >= 0) {
+      await this.createSnapshot(`Backup pré-restauração (${snap.label})`, "auto", this.state.projects[idx]);
+      this.pushUndoSnapshot(`Restaurar snapshot: ${snap.label}`);
+      this.state.projects[idx] = migrated;
+    } else {
+      this.state.projects.unshift(migrated);
+    }
+    this.state.activeProjectId = migrated.id;
+    this.save(true, false);
+    await this.flushPersist();
+    return { ok: true, project: migrated, label: snap.label };
+  }
+
+  async deleteSnapshot(snapshotId) {
+    return hybridStorage.deleteSnapshot(snapshotId);
+  }
+
+  validateBackup(raw) {
+    return validateBackupPayload(raw);
   }
 
   subscribe(fn) {
@@ -1023,76 +1193,55 @@ class Store {
 
   resetAll() {
     this.state = createEmptyState();
-    this._undoStacks.clear();
-    this._redoStacks.clear();
+    this._history.clear();
     this.save(true, false);
   }
 
-  // ==================== UNDO / REDO PER PROJECT ====================
+  // ==================== UNDO / REDO PER PROJECT (MEMORY-BOUNDED) ====================
   pushUndoSnapshot(label = "Alteração") {
     const proj = this.getActiveProject();
     if (!proj) return false;
-    const pid = proj.id;
-    const stack = this._undoStacks.get(pid) || [];
-    stack.push({ label: String(label || "Alteração"), snapshot: structuredClone(proj) });
-    if (stack.length > 40) stack.shift();
-    this._undoStacks.set(pid, stack);
-    this._redoStacks.set(pid, []);
-    return true;
+    return this._history.push(proj.id, label, proj);
   }
 
   canUndo() {
     const proj = this.getActiveProject();
     if (!proj) return false;
-    return (this._undoStacks.get(proj.id)?.length || 0) > 0;
+    return this._history.canUndo(proj.id);
   }
 
   canRedo() {
     const proj = this.getActiveProject();
     if (!proj) return false;
-    return (this._redoStacks.get(proj.id)?.length || 0) > 0;
+    return this._history.canRedo(proj.id);
   }
 
   undo() {
     const proj = this.getActiveProject();
     if (!proj) return { ok: false };
-    const pid = proj.id;
-    const uStack = this._undoStacks.get(pid);
-    if (!uStack || !uStack.length) return { ok: false };
+    const res = this._history.undo(proj.id, proj);
+    if (!res.ok) return { ok: false };
 
-    const entry = uStack.pop();
-    const rStack = this._redoStacks.get(pid) || [];
-    rStack.push({ label: entry.label, snapshot: structuredClone(proj) });
-    if (rStack.length > 40) rStack.shift();
-    this._redoStacks.set(pid, rStack);
-
-    const idx = this.state.projects.findIndex(p => p.id === pid);
+    const idx = this.state.projects.findIndex(p => p.id === proj.id);
     if (idx >= 0) {
-      this.state.projects[idx] = migrateProject(entry.snapshot);
+      this.state.projects[idx] = migrateProject(res.snapshot);
     }
     this.save(true, false);
-    return { ok: true, label: entry.label };
+    return { ok: true, label: res.label };
   }
 
   redo() {
     const proj = this.getActiveProject();
     if (!proj) return { ok: false };
-    const pid = proj.id;
-    const rStack = this._redoStacks.get(pid);
-    if (!rStack || !rStack.length) return { ok: false };
+    const res = this._history.redo(proj.id, proj);
+    if (!res.ok) return { ok: false };
 
-    const entry = rStack.pop();
-    const uStack = this._undoStacks.get(pid) || [];
-    uStack.push({ label: entry.label, snapshot: structuredClone(proj) });
-    if (uStack.length > 40) uStack.shift();
-    this._undoStacks.set(pid, uStack);
-
-    const idx = this.state.projects.findIndex(p => p.id === pid);
+    const idx = this.state.projects.findIndex(p => p.id === proj.id);
     if (idx >= 0) {
-      this.state.projects[idx] = migrateProject(entry.snapshot);
+      this.state.projects[idx] = migrateProject(res.snapshot);
     }
     this.save(true, false);
-    return { ok: true, label: entry.label };
+    return { ok: true, label: res.label };
   }
 
   // ==================== 30-DAY TRASH (LIXEIRA) ====================

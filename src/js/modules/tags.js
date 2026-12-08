@@ -2,6 +2,7 @@ import { store } from "../store.js";
 import { esc, fmtBRL } from "../utils/helpers.js";
 import { svgIcon } from "../utils/icons.js";
 import { openFloatingWindow, closeFloatingWindow } from "../utils/window-manager.js";
+import { extractTagsFromRichText } from "../utils/calendar-grid.js";
 
 let tgSearch = "";
 let tgType = "";
@@ -84,23 +85,7 @@ function escapeRegExp(str) {
 }
 
 function extractInlineHashtags(text) {
-  const plain = stripHtml(text);
-  if (!plain || !plain.includes("#")) return [];
-  const out = [];
-  const seen = new Set();
-  const rx = /(?:^|[\s([{"'])#([A-Za-zÀ-ÿ0-9][A-Za-zÀ-ÿ0-9_-]{0,48})/g;
-  let m;
-  while ((m = rx.exec(plain)) !== null) {
-    const token = m[1];
-    // Skip pure CSS hex colors like #fff, #00f0b5
-    if (/^[0-9a-f]{3}$|^[0-9a-f]{6}$|^[0-9a-f]{8}$/i.test(token)) continue;
-    const low = token.toLowerCase();
-    if (!seen.has(low)) {
-      seen.add(low);
-      out.push(token);
-    }
-  }
-  return out;
+  return extractTagsFromRichText(text);
 }
 
 function getAllFinanceRows(proj) {
@@ -315,7 +300,8 @@ export function collectAllTags(proj) {
   (proj.calendar || []).forEach(ev => {
     if (!ev) return;
     const title = ev.title || ev.id || "Marco";
-    const sub = [ev.date, ev.time, ev.category].filter(Boolean).join(" • ");
+    const timeRange = ev.time ? (ev.endTime ? `${ev.time}–${ev.endTime}` : ev.time) : "";
+    const sub = [ev.date, timeRange, ev.category].filter(Boolean).join(" • ");
     const baseRef = {
       moduleId: "calendar",
       module: "Calendário",
@@ -326,6 +312,7 @@ export function collectAllTags(proj) {
       subtitle: sub,
       label: ev.date ? `${ev.date} — ${title}` : title
     };
+    if (ev.phase) addRef("phase", ev.phase, { ...baseRef, matchField: "phase" });
     (ev.tags || []).forEach(tg => addRef("tag", tg, { ...baseRef, matchField: "tags" }));
     extractInlineHashtags(`${ev.title || ""} ${ev.notes || ""}`).forEach(tg => {
       addRef("tag", tg, { ...baseRef, matchField: "text" });
@@ -402,12 +389,32 @@ function setTagColor(proj, type, name, newColor) {
 }
 
 function replaceHashtagInText(text, oldName, newName) {
-  if (!text || typeof text !== "string" || !text.includes("#")) return text;
-  const rx = new RegExp(`(^|[\\s([{"'])#${escapeRegExp(oldName)}(?![A-Za-zÀ-ÿ0-9_-])`, "gi");
-  if (!newName) {
-    return text.replace(rx, "$1").replace(/[ \t]{2,}/g, " ");
+  if (!text || typeof text !== "string") return text;
+  let out = text;
+  // Update rich-text <span data-mention-type="tag" ...> spans
+  if (out.includes("data-mention-type")) {
+    const escapedOld = escapeRegExp(oldName);
+    const mentionSpanRx = new RegExp(
+      `<span\\b[^>]*data-mention-type=["']tag["'][^>]*data-mention-(?:label|id)=["']#?${escapedOld}["'][^>]*>[\\s\\S]*?<\\/span>`,
+      "gi"
+    );
+    if (!newName) {
+      out = out.replace(mentionSpanRx, "");
+    } else {
+      out = out.replace(mentionSpanRx, (match) =>
+        match
+          .replace(/(data-mention-id=["'])#?[^"']+(["'])/i, `$1${esc(newName)}$2`)
+          .replace(/(data-mention-label=["'])#?[^"']+(["'])/i, `$1${esc(newName)}$2`)
+          .replace(/>[^<]*<\/span>$/i, `>${esc(newName)}</span>`)
+      );
+    }
   }
-  return text.replace(rx, `$1#${newName}`);
+  if (!out.includes("#")) return out;
+  const rx = new RegExp(`(^|[\\s([{"',;:!?])#${escapeRegExp(oldName)}(?![A-Za-zÀ-ÿ0-9_-])`, "gi");
+  if (!newName) {
+    return out.replace(rx, "$1").replace(/[ \t]{2,}/g, " ");
+  }
+  return out.replace(rx, `$1#${newName}`);
 }
 
 function renameTagGlobally(proj, type, oldName, newName) {
@@ -1114,23 +1121,23 @@ export function renderTags(root, ui) {
 
     if (tgView === "cards") {
       host.innerHTML = `
-        <div class="grid-3" id="tagsGrid">
+        <div class="tags-card-grid" id="tagsGrid">
           ${list.map(item => {
             const meta = TYPE_META[item.type] || TYPE_META.tag;
             const isSel = selectedTagKeys.has(item.key);
             return `
-              <div class="card card-3d" data-collab-id="tagcard-${esc(item.key)}" data-topen="${esc(item.key)}"
+              <div class="card card-3d tag-grid-card" data-collab-id="tagcard-${esc(item.key)}" data-topen="${esc(item.key)}"
                 style="cursor:pointer;position:relative;border-color:${isSel ? "var(--neon-cyan)" : `${esc(item.color)}40`};${isSel ? "box-shadow:0 0 0 1px var(--neon-cyan), 0 8px 24px rgba(0,240,181,0.12);" : ""}">
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-                  <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+                  <div style="display:flex;align-items:center;gap:6px;min-width:0;">
                     <input type="checkbox" data-tchk="${esc(item.key)}" ${isSel ? "checked" : ""} title="Selecionar tag" style="cursor:pointer;flex-shrink:0;">
-                    <span style="width:12px;height:12px;border-radius:50%;background:${esc(item.color)};box-shadow:0 0 8px ${esc(item.color)}88;flex-shrink:0;" title="Cor: ${esc(item.color)}"></span>
+                    <span style="width:10px;height:10px;border-radius:50%;background:${esc(item.color)};box-shadow:0 0 8px ${esc(item.color)}88;flex-shrink:0;" title="Cor: ${esc(item.color)}"></span>
                     <span class="chip ${meta.cls}">${meta.label}</span>
                   </div>
-                  <span class="mono" style="font-size:11.5px;color:var(--muted);flex-shrink:0;">${item.count} uso(s)</span>
+                  <span class="mono" style="font-size:11px;color:var(--muted);flex-shrink:0;">${item.count} uso(s)</span>
                 </div>
 
-                <strong style="display:block;font-size:15px;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                <strong style="display:block;font-size:14px;margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
                   ${item.type === "tag" ? "#" : ""}${esc(item.name)}
                 </strong>
 
@@ -1138,18 +1145,19 @@ export function renderTags(root, ui) {
                   ${renderModuleSummaryPills(item.refs)}
                 </div>
 
-                <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;max-height:58px;overflow:hidden;">
+                <div style="font-size:11px;color:var(--muted);margin-bottom:10px;max-height:42px;overflow:hidden;flex:1;">
                   ${item.refs.length
                     ? item.refs.slice(0, 2).map(r => `<div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">• <strong>${esc(r.module)}:</strong> ${esc(r.label)}</div>`).join("")
-                      + (item.refs.length > 2 ? `<div style="color:var(--neon-cyan);margin-top:2px;">+${item.refs.length - 2} registro(s) — clique para ver tudo</div>` : "")
-                    : "Cadastrada (sem vínculos ainda)"}
+                    : "Sem vínculos ainda"}
                 </div>
 
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border);">
                   <button type="button" class="btn btn-sm btn-neon" data-tdetail="${esc(item.key)}" title="Ver registros vinculados">${svgIcon("search", 12)} Detalhes</button>
-                  <button type="button" class="btn btn-sm" data-tedit="${esc(item.key)}" title="Renomear globalmente">${svgIcon("edit", 12)}</button>
-                  <button type="button" class="btn btn-sm" data-tdup="${esc(item.key)}" title="Duplicar tag">${svgIcon("duplicate", 12)}</button>
-                  <button type="button" class="btn btn-sm btn-danger" data-tdel="${esc(item.key)}" title="Excluir tag">${svgIcon("trash", 12)}</button>
+                  <div style="display:flex;gap:4px;">
+                    <button type="button" class="icon-btn" style="width:28px;height:28px;" data-tedit="${esc(item.key)}" title="Renomear globalmente">${svgIcon("edit", 12)}</button>
+                    <button type="button" class="icon-btn" style="width:28px;height:28px;" data-tdup="${esc(item.key)}" title="Duplicar tag">${svgIcon("duplicate", 12)}</button>
+                    <button type="button" class="icon-btn" style="width:28px;height:28px;color:var(--danger);" data-tdel="${esc(item.key)}" title="Excluir tag">${svgIcon("trash", 12)}</button>
+                  </div>
                 </div>
               </div>
             `;

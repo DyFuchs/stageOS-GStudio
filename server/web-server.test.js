@@ -26,14 +26,14 @@ test("web server serves SPA, health/session APIs, and 404 for missing assets", a
     const sessionRes = await fetch(`${baseUrl}/api/session`);
     assert.equal(sessionRes.status, 200);
     const session = await sessionRes.json();
-    assert.equal(session.authenticated, true);
+    assert.equal(session.mode, "cloud");
     assert.equal(session.room, info.room);
 
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.match(html, /STAGE\/\/OS/);
-    assert.match(html, /window\.__STAGEOS_BOOT__/);
+    assert.match(html, /cloudAuthGate/);
 
     const missingJs = await fetch(`${baseUrl}/js/does-not-exist.js`);
     assert.equal(missingJs.status, 404);

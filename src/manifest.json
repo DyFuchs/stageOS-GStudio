@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "STAGE//OS — Gestão de Eventos",
+  "short_name": "STAGE//OS",
+  "description": "Plataforma colaborativa e offline-first para gestão de eventos, tarefas, calendário 24h, financeiro, bilheteria Shotgun e CRM.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#08090e",
+  "background_color": "#08090e",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icons/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

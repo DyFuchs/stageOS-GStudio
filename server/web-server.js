@@ -9,18 +9,108 @@ const os = require("os");
 const path = require("path");
 const crypto = require("crypto");
 const { WebSocketServer } = require("ws");
-const { createAccessStore, serveFile } = require("../electron/access");
+const { createAccessStore } = require("../electron/access");
+const { createPresenceHub, isValidPresenceId, decodeJwtUidUnsafe } = require("./presence-relay");
+const { proxyShotgunRequest, parseUploadedSpreadsheet } = require("./shotgun-proxy");
+const { getSecurityHeaders, createRateLimiter, serveCompressedStatic } = require("./http-hardening");
 
 const ROOT_DIR = path.resolve(__dirname, "..");
 const DEFAULT_SRC_DIR = path.join(ROOT_DIR, "src");
 const DEFAULT_ASSETS_DIR = path.join(ROOT_DIR, "assets");
+const DEFAULT_FIREBASE_CONFIG_PATH = path.join(ROOT_DIR, "firebase-applet-config.json");
 
-function sendJson(res, status, data) {
+function loadFirebaseConfig(configPath = DEFAULT_FIREBASE_CONFIG_PATH) {
+  try {
+    if (!fs.existsSync(configPath)) return null;
+    const raw = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    if (raw && typeof raw.projectId === "string" && raw.projectId) {
+      return {
+        projectId: raw.projectId,
+        databaseId: raw.firestoreDatabaseId || "(default)"
+      };
+    }
+  } catch (_) {}
+  return null;
+}
+
+function createFirebaseMembershipVerifier(fbConfig) {
+  return async function verifySharedProjectMembership({ projectId, idToken }) {
+    if (!fbConfig || !fbConfig.projectId) {
+      return { ok: false, reason: "Firebase não configurado no servidor." };
+    }
+    if (!isValidPresenceId(projectId)) {
+      return { ok: false, reason: "ID de projeto inválido." };
+    }
+    if (typeof idToken !== "string" || idToken.length < 20 || idToken.length > 8192) {
+      return { ok: false, reason: "Token de autenticação ausente." };
+    }
+    const uid = decodeJwtUidUnsafe(idToken);
+    if (!uid) {
+      return { ok: false, reason: "Token de autenticação inválido ou expirado." };
+    }
+
+    // Hardcoded Google Firestore REST API host (zero SSRF surface).
+    // Firestore verifies the Firebase ID token signature/expiry AND enforces firestore.rules allow get on members/{uid}.
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(fbConfig.projectId)}/databases/${encodeURIComponent(fbConfig.databaseId)}/documents/sharedProjects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(uid)}`;
+    try {
+      const resp = await fetch(url, {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          Accept: "application/json"
+        }
+      });
+      if (!resp.ok) {
+        return { ok: false, reason: "Você não tem permissão neste projeto compartilhado." };
+      }
+      const doc = await resp.json().catch(() => ({}));
+      const role = doc?.fields?.role?.stringValue || "editor";
+      return { ok: true, uid, role };
+    } catch (_) {
+      return { ok: false, reason: "Falha temporária ao verificar permissão no Firebase." };
+    }
+  };
+}
+
+function sendJson(res, status, data, extraHeaders = {}) {
   res.writeHead(status, {
+    ...getSecurityHeaders({ isHtml: false }),
     "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": "no-store"
+    "Cache-Control": "no-store",
+    ...extraHeaders
   });
   res.end(JSON.stringify(data));
+}
+
+function readJsonBody(req, maxBytes = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        reject(Object.assign(new Error("Payload excede o tamanho máximo permitido."), { statusCode: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (aborted) return;
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8").trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (_) {
+        reject(Object.assign(new Error("JSON inválido."), { statusCode: 400 }));
+      }
+    });
+    req.on("error", () => {
+      if (!aborted) reject(Object.assign(new Error("Erro ao ler corpo da requisição."), { statusCode: 400 }));
+    });
+  });
 }
 
 function resolveSafePath(baseDir, relPath) {
@@ -51,6 +141,7 @@ function createWebServer({
   srcDir = DEFAULT_SRC_DIR,
   assetsDir = DEFAULT_ASSETS_DIR,
   dataDir = path.join(os.tmpdir(), "stageos-web-data"),
+  verifyPresenceMembership = null,
   silent = false
 } = {}) {
   const cleanRoom = String(defaultRoom || "sala-producao").trim() || "sala-producao";
@@ -58,9 +149,16 @@ function createWebServer({
   const cleanParticipantToken = String(participantToken || "").trim();
   const roomPassword = String(password || "");
   const access = createAccessStore(dataDir);
+  const fbConfig = loadFirebaseConfig();
+  const presenceHub = createPresenceHub({
+    verifyMembership: typeof verifyPresenceMembership === "function"
+      ? verifyPresenceMembership
+      : createFirebaseMembershipVerifier(fbConfig)
+  });
 
   const rooms = new Map(); // roomId -> Set<WebSocket>
   const roomStates = new Map(); // roomId -> { projects, activeProjectId }
+  const apiRateLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 60 });
 
   function validateToken(token) {
     const t = String(token || "").trim();
@@ -111,21 +209,66 @@ function createWebServer({
         mode: "web",
         room: cleanRoom,
         port: actualPort,
-        clients: wss.clients.size
+        clients: wss.clients.size,
+        presence: presenceHub.getStats()
       });
     }
 
     if (pathname === "/api/session") {
       return sendJson(res, 200, {
-        authenticated: true,
-        user: "Produtor",
+        authenticated: false,
+        offline: true,
         room: cleanRoom,
-        mode: "web"
+        mode: "cloud"
       });
     }
 
     if (pathname === "/api/logout") {
       return sendJson(res, 200, { ok: true });
+    }
+
+    if (pathname === "/api/shotgun/request") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, error: "Method Not Allowed" });
+      }
+      const clientIp = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "local").split(",")[0].trim();
+      const limit = apiRateLimiter.check(`shotgun:${clientIp}`);
+      if (!limit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, status: 429, data: null, error: "Muitas requisições à Shotgun. Aguarde alguns segundos e tente novamente." },
+          { "Retry-After": String(limit.retryAfterSec) }
+        );
+      }
+      readJsonBody(req, 16 * 1024)
+        .then((body) => proxyShotgunRequest(body))
+        .then((result) => sendJson(res, 200, result))
+        .catch((err) => sendJson(res, err?.statusCode || 400, { ok: false, status: err?.statusCode || 400, data: null, error: err?.message || "Erro no proxy Shotgun." }));
+      return;
+    }
+
+    if (pathname === "/api/spreadsheet/parse") {
+      if (method !== "POST") {
+        return sendJson(res, 405, { ok: false, reason: "Method Not Allowed" });
+      }
+      const clientIp = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "local").split(",")[0].trim();
+      const limit = apiRateLimiter.check(`sheet:${clientIp}`);
+      if (!limit.allowed) {
+        return sendJson(
+          res,
+          429,
+          { ok: false, reason: "Muitas importações em sequência. Aguarde alguns segundos." },
+          { "Retry-After": String(limit.retryAfterSec) }
+        );
+      }
+      readJsonBody(req, 15 * 1024 * 1024)
+        .then((body) => {
+          const parsed = parseUploadedSpreadsheet(body);
+          return sendJson(res, parsed.ok ? 200 : 400, parsed);
+        })
+        .catch((err) => sendJson(res, err?.statusCode || 400, { ok: false, reason: err?.message || "Erro ao processar planilha." }));
+      return;
     }
 
     if (pathname.startsWith("/files/")) {
@@ -157,7 +300,7 @@ function createWebServer({
     if (pathname === "/favicon.ico") {
       const icoPath = path.join(assetsDir, "icon.ico");
       if (fs.existsSync(icoPath)) {
-        return serveFile(res, icoPath, { cache: "public, max-age=86400" });
+        return serveCompressedStatic(req, res, icoPath, { cacheControl: "public, max-age=86400" });
       }
       res.writeHead(204);
       res.end();
@@ -172,7 +315,7 @@ function createWebServer({
         return;
       }
       if (fs.existsSync(assetPath) && fs.statSync(assetPath).isFile()) {
-        return serveFile(res, assetPath, { cache: "public, max-age=3600" });
+        return serveCompressedStatic(req, res, assetPath, { cacheControl: "public, max-age=3600" });
       }
     }
 
@@ -196,18 +339,9 @@ function createWebServer({
     }
 
     const isHtml = path.extname(fullPath).toLowerCase() === ".html";
-    const boot = {
-      room: cleanRoom,
-      wsToken: cleanParticipantToken,
-      password: "",
-      user: "Produtor",
-      serverPort: actualPort,
-      external: true
-    };
-
-    serveFile(res, fullPath, {
-      cache: isHtml ? "no-store" : "no-cache",
-      inject: isHtml ? `window.__STAGEOS_BOOT__ = ${JSON.stringify(boot)};` : ""
+    const isSw = relPath === "/sw.js";
+    serveCompressedStatic(req, res, fullPath, {
+      cacheControl: isHtml || isSw ? "no-store" : "no-cache"
     });
   });
 
@@ -244,6 +378,28 @@ function createWebServer({
     ws.on("message", (buf) => {
       let msg;
       try { msg = JSON.parse(buf.toString()); } catch (_) { return; }
+
+      // Zero-Firestore-quota ephemeral cloud presence channel (verified via Firebase ID token)
+      if (msg.type === "cloud-presence-join") {
+        void presenceHub.joinRoom({
+          ws,
+          projectId: msg.projectId,
+          sessionId: msg.sessionId,
+          idToken: msg.idToken,
+          profile: msg.profile || {}
+        });
+        return;
+      }
+
+      if (msg.type === "cloud-presence-update") {
+        presenceHub.updatePresence({ ws, payload: msg.payload || msg });
+        return;
+      }
+
+      if (msg.type === "cloud-presence-leave") {
+        presenceHub.leaveRoom(ws);
+        return;
+      }
 
       if (msg.type === "auth") {
         const auth = validateToken(msg.token);
@@ -323,6 +479,7 @@ function createWebServer({
     });
 
     ws.on("close", () => {
+      presenceHub.leaveRoom(ws);
       const set = rooms.get(ws._room);
       if (set) {
         set.delete(ws);

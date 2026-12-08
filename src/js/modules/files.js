@@ -527,18 +527,25 @@ export function renderFiles(root, ui) {
   if (!previewId && files.length && previewOpen) previewId = files[0].id;
   const previewFile = filesOf(proj).find(f => f.id === previewId) || null;
 
+  const showPreview = Boolean(previewOpen && previewFile);
+  const gridCols = [
+    viewMode === "columns" ? "220px" : null,
+    "minmax(0, 1fr)",
+    showPreview ? "minmax(250px, 320px)" : null
+  ].filter(Boolean).join(" ");
+
   root.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:2px;">
+    <div class="files-shell">
       ${renderToolbar(proj, ui)}
       ${renderBreadcrumb(proj, ui)}
-      <div class="files-main" style="display:grid;grid-template-columns:${viewMode === "columns" ? "210px minmax(0,1fr)" : "minmax(0,1fr)"} ${previewOpen && previewFile ? "minmax(240px,310px)" : "0px"};gap:12px;align-items:start;">
-        <div id="filesTreeCol" style="${viewMode === "columns" ? "" : "display:none;"}"></div>
+      <div class="files-main" style="display:grid;grid-template-columns:${gridCols};gap:12px;align-items:start;flex:1;">
+        ${viewMode === "columns" ? `<div id="filesTreeCol"></div>` : ""}
         <div style="min-width:0;">
           <div id="filesListHost"></div>
         </div>
-        <div id="filesPreviewPane" style="${previewOpen && previewFile ? "" : "display:none;"}position:sticky;top:10px;border:1px solid var(--border);border-radius:12px;padding:11px;background:rgba(255,255,255,0.02);max-height:calc(100vh - 220px);overflow-y:auto;"></div>
+        ${showPreview ? `<div id="filesPreviewPane" class="files-preview-pane"></div>` : ""}
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">
+      <div class="files-footer-bar">
         <div style="font-size:11.5px;color:var(--muted);">
           ${files.length} item(ns) • ${filesOf(proj).filter(f => f.syncState === "synced").length} sincronizado(s)
         </div>

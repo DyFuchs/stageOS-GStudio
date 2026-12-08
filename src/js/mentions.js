@@ -130,6 +130,7 @@ export function collectMentionEntities(query = "", { trigger = "@", limit = 30 }
     (proj.crm || []).forEach(c => (c.tags || []).forEach(tg => tagSet.add(tg)));
     (proj.notes || []).forEach(n => (n.tags || []).forEach(tg => tagSet.add(tg)));
     (proj.files || []).forEach(f => (f.tags || []).forEach(tg => tagSet.add(tg)));
+    (proj.calendar || []).forEach(ev => (ev.tags || []).forEach(tg => tagSet.add(tg)));
   }
 
   if (trigger === "#") {
